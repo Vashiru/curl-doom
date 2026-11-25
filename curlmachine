@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# curlmachine: set up and run DOOM on a machine where curl does the computing.
+#
+#   ./curlmachine init [--handoff-frame N] [--root DIR] [--expect K]
+#   ./curlmachine start                 driver + web server as systemd user services
+#   ./curlmachine pause | resume | stop
+#   ./curlmachine checkpoint            freeze, copy the RAM disk to run/checkpoints (keeps 2)
+#   ./curlmachine restore [--force]     rebuild the RAM disk from the newest checkpoint
+#   ./curlmachine status [--json]
+#   ./curlmachine enable-boot | disable-boot   restore + start automatically at boot
+#   ./curlmachine destroy --yes         stop everything and free the RAM disk
+#
+# Only init, restore, checkpoint and destroy use sudo (block device, mount,
+# fsfreeze). The run itself is a normal user process. See README.md.
+set -euo pipefail
+
+P="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+RUN="$P/run"
+CONF="$RUN/config"
+mkdir -p "$RUN"
+ROOT=/mnt/curlmachine
+BIND=127.0.0.1
+PORT=8350
+[[ -f "$CONF" ]] && . "$CONF"
+UNITS="$HOME/.config/systemd/user"
+SIM="$P/build/sim/curlsim"
+BUNDLE="$P/build/gen/microcode.bundle"
+ELF="$P/build/guest/doom.elf"
+WAD="$P/wad/doom1.wad"
+
+say() { echo "curlmachine: $*"; }
+die() { echo "curlmachine: $*" >&2; exit 1; }
+
+save_conf() {
+  printf 'ROOT=%q\nBIND=%q\nPORT=%q\n' "$ROOT" "$BIND" "$PORT" > "$CONF"
+}
+
+curl_version_ok() {
+  local v; v=$(curl --version | head -1 | awk '{print $2}')
+  local maj min; IFS=. read -r maj min _ <<< "$v"
+  # variables need 8.3; byte ranges on variables (used by every template) need 8.12
+  (( maj > 8 || (maj == 8 && min >= 12) )) || die "curl $v is too old (need >= 8.12 for variable byte ranges); see docs/curl-primitives.md"
+}
+
+driver_state() { [[ -f "$ROOT/status/driver" ]] && awk '{print $5}' "$ROOT/status/driver" || echo none; }
+driver_active() { systemctl --user is-active --quiet curlmachine-driver.service; }
+
+wait_paused() {  # wait until the driver is between steps (or not running)
+  for _ in $(seq 1 120); do
+    driver_active || return 0
+    [[ $(driver_state) == paused ]] && return 0
+    sleep 0.5
+  done
+  die "driver did not pause within 60 s"
+}
+
+cmd_init() {
+  local handoff="" expect=40
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --handoff-frame) handoff=$2; shift 2 ;;
+      --root) ROOT=$2; shift 2 ;;
+      --expect) expect=$2; shift 2 ;;
+      *) die "init: unknown option $1" ;;
+    esac
+  done
+  curl_version_ok
+  [[ -f "$WAD" ]] || die "put doom1.wad (shareware v1.9) at $WAD"
+  if mountpoint -q "$ROOT"; then die "$ROOT is already mounted; run './curlmachine destroy --yes' first"; fi
+  say "building"
+  make -s -C "$P" all >/dev/null
+  # default handoff: the first frame of DEMO1 playback (the frame in which
+  # the demo level has been loaded), found from the reference run's
+  # per-frame instruction counts: the first frame after the title screen
+  # that costs more than a million instructions
+  if [[ -z "$handoff" ]]; then
+    "$P/build/emu/refemu" --wad "$WAD" --frames 400 --stats "$RUN/handoff-probe.stats" "$ELF" 2>/dev/null
+    # refemu's stats: decimal frame number, instructions in that frame
+    handoff=$(awk '!/^#/ && $1 > 0 && $2 > 1000000 { print $1; exit }' "$RUN/handoff-probe.stats")
+    [[ -n "$handoff" ]] || die "could not find the DEMO1 level-load frame"
+    say "default handoff: frame $handoff (first frame of DEMO1 playback)"
+  fi
+  if (( handoff == 0 )); then
+    say "WARNING: --handoff-frame 0 means curl also boots DOOM: about 15 million curl steps before"
+    say "         the first frame, roughly $(( 15061193 * 13 / 1000 / 86400 )) days at 13 ms/step, then ~8 h per frame."
+  fi
+  local nfiles; nfiles=$(( 629200 + 1700000 + 200000 ))
+  "$P/scripts/ramdisk.sh" create "$ROOT" "$nfiles"
+  save_conf
+  say "writing microcode (lut/, tpl/)"
+  python3 -I "$P/gen/gen.py" --tree "$ROOT" "$BUNDLE" >/dev/null
+  local want got
+  want=$(cat "$BUNDLE.sha256")
+  got=$(python3 -I "$P/gen/gen.py" --hash-tree "$ROOT")
+  [[ "$want" == "$got" ]] || die "microcode on the RAM disk hashes to $got, bundle is $want"
+  say "microcode sha256 $got (matches the bundle)"
+  say "running the simulator to the handoff (frame $handoff) and $expect frames past it"
+  rm -rf "$RUN/expected-frames"
+  "$SIM" --bundle "$BUNDLE" --elf "$ELF" --wad "$WAD" --quiet --handoff-frame "$handoff" \
+         --dump-state "$ROOT" --frames $(( handoff + expect )) --frames-out "$RUN/expected-frames" \
+         --stats "$RUN/expected.stats"
+  mkdir -p "$ROOT/status" "$ROOT/control" "$ROOT/frames"
+  local hs; hs=$(awk '/^# handoff_state_sha256/{print $3}' "$RUN/expected.stats")
+  got=$(python3 -I "$P/tools/statehash.py" "$ROOT")
+  [[ "$hs" == "$got" ]] || die "state on the RAM disk hashes to $got, simulator handoff state is $hs"
+  say "handoff state sha256 $hs (matches the simulator)"
+  python3 -I - "$RUN" "$handoff" "$ROOT" "$BUNDLE" "$ELF" "$WAD" <<'EOF'
+import hashlib, json, os, subprocess, sys, time
+run, handoff, root, bundle, elf, wad = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+st = open(os.path.join(run, "expected.stats")).read().splitlines()
+meta = {l.split()[1]: l.split()[2] for l in st if l.startswith("# ") and len(l.split()) == 3}
+frames = []
+for l in st:
+    if l.startswith("#"):
+        continue
+    hexn, steps, end, sha = l.split()
+    n = int(hexn, 16)
+    frames.append({"n": n, "hex": hexn, "steps": int(steps), "end": int(end), "sha256": sha,
+                   "source": "simulator" if n < handoff else "expected"})
+hstep = int(meta["handoff_step"])
+json.dump({"handoff_frame": handoff, "handoff_step": hstep, "frames": frames},
+          open(os.path.join(run, "expected.json"), "w"), indent=1)
+def sha(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+curl_v = subprocess.run(["curl", "--version"], capture_output=True, text=True).stdout.splitlines()
+osr = dict(l.split("=", 1) for l in open("/etc/os-release").read().splitlines() if "=" in l)
+man = {
+    "created": time.time(),
+    "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "handoff_frame": handoff,
+    "handoff_step": hstep,
+    "handoff_state_sha256": meta["handoff_state_sha256"],
+    "frames_from_simulator": f"0..{handoff - 1}" if handoff else "none",
+    "frames_from_curl": f"{handoff} onward",
+    "microcode_sha256": open(bundle + ".sha256").read().strip(),
+    "guest_elf_sha256": sha(elf),
+    "wad_md5": hashlib.md5(open(wad, "rb").read()).hexdigest(),
+    "curl_version": curl_v[0], "curl_release": curl_v[1] if len(curl_v) > 1 else "",
+    "host": {"os": osr.get("PRETTY_NAME", "").strip('"'), "kernel": os.uname().release, "cpus": os.cpu_count()},
+    "root": root,
+    "ms_per_step_measured": 13.4,
+}
+json.dump(man, open(os.path.join(run, "manifest.json"), "w"), indent=1)
+nxt = [f for f in frames if f["source"] == "expected"][:1]
+if nxt:
+    f = nxt[0]
+    print(f"curlmachine: first curl frame is {f['n']}: {f['steps']:,} steps, ~{f['steps'] * 13.4 / 1000 / 3600:.1f} h at 13.4 ms/step")
+EOF
+  say "initialised. Next: ./curlmachine start"
+}
+
+can_suspend() {
+  local r; r=$(busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanSuspend 2>/dev/null | awk '{print $2}' | tr -d '"')
+  [[ -n "$r" && "$r" != na && "$r" != no ]]
+}
+
+write_units() {
+  mkdir -p "$UNITS"
+  local exec="$P/scripts/driver.sh $ROOT"
+  if can_suspend; then
+    exec="/usr/bin/systemd-inhibit --what=sleep:idle:handle-lid-switch --who=curlmachine --why=curl-is-computing-DOOM --mode=block $exec"
+  fi
+  cat > "$UNITS/curlmachine-driver.service" <<EOF
+[Unit]
+Description=curl machine driver (curl -K next.cfg in a loop)
+
+[Service]
+Type=simple
+ExecStart=$exec
+Restart=on-failure
+RestartPreventExitStatus=3
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+EOF
+  cat > "$UNITS/curlmachine-web.service" <<EOF
+[Unit]
+Description=curl machine web page (read-only)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I $P/web/server.py --root $ROOT --run $RUN --bind $BIND --port $PORT
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+  cat > "$UNITS/curlmachine-checkpoint.service" <<EOF
+[Unit]
+Description=curl machine checkpoint
+
+[Service]
+Type=oneshot
+ExecStart=$P/curlmachine checkpoint
+EOF
+  cat > "$UNITS/curlmachine-checkpoint.timer" <<EOF
+[Unit]
+Description=curl machine checkpoint every 6 hours
+
+[Timer]
+OnActiveSec=6h
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat > "$UNITS/curlmachine-boot.service" <<EOF
+[Unit]
+Description=curl machine: restore the RAM disk after a reboot, then start
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=$P/curlmachine restore --if-needed
+ExecStartPost=$P/curlmachine start
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+}
+
+cmd_start() {
+  mountpoint -q "$ROOT" || die "$ROOT is not mounted (run init, or restore after a reboot)"
+  [[ -f "$ROOT/next.cfg" ]] || die "$ROOT has no machine state"
+  loginctl enable-linger "$(id -un)" 2>/dev/null || say "warning: could not enable linger"
+  write_units
+  rm -f "$ROOT/control/stop"
+  systemctl --user start curlmachine-driver.service curlmachine-web.service
+  systemctl --user enable --now curlmachine-checkpoint.timer >/dev/null 2>&1
+  say "running. Page: http://$BIND:$PORT/"
+  [[ "$BIND" == 127.0.0.1 ]] && say "from another machine: ssh -L $PORT:127.0.0.1:$PORT $(id -un)@$(hostname)  then open http://localhost:$PORT/"
+}
+
+cmd_pause() { touch "$ROOT/control/pause"; wait_paused; say "paused (between steps)"; }
+cmd_resume() { rm -f "$ROOT/control/pause"; say "resumed"; }
+
+cmd_stop() {
+  touch "$ROOT/control/stop"
+  for _ in $(seq 1 120); do driver_active || break; sleep 0.5; done
+  systemctl --user stop curlmachine-driver.service curlmachine-web.service 2>/dev/null || true
+  systemctl --user disable --now curlmachine-checkpoint.timer >/dev/null 2>&1 || true
+  say "stopped after step $(awk '{print $1}' "$ROOT/status/driver" 2>/dev/null || echo 0)"
+}
+
+cmd_checkpoint() {
+  mountpoint -q "$ROOT" || die "$ROOT is not mounted"
+  local ck="$RUN/checkpoints" dev ts was_paused=0
+  mkdir -p "$ck"
+  dev=$("$P/scripts/ramdisk.sh" device "$ROOT")
+  [[ -f "$ROOT/control/pause" ]] && was_paused=1
+  touch "$ROOT/control/pause"
+  wait_paused
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  local steps; steps=$(awk '{print $1}' "$ROOT/status/driver" 2>/dev/null || echo 0)
+  local sh; sh=$(python3 -I "$P/tools/statehash.py" "$ROOT")
+  sync
+  sudo fsfreeze -f "$ROOT"
+  trap 'sudo fsfreeze -u "$ROOT" 2>/dev/null || true' EXIT
+  local bytes; bytes=$(sudo blockdev --getsize64 "$dev")
+  sudo dd if="$dev" bs=4M status=none | zstd -q -T0 -3 -o "$ck/ckpt-$ts.img.zst.part"
+  sudo fsfreeze -u "$ROOT"
+  trap - EXIT
+  mv "$ck/ckpt-$ts.img.zst.part" "$ck/ckpt-$ts.img.zst"
+  printf '{"time": %s, "utc": "%s", "image": "ckpt-%s.img.zst", "device_bytes": %s, "driver_steps": %s, "state_sha256": "%s"}\n' \
+    "$(date +%s)" "$ts" "$ts" "$bytes" "$steps" "$sh" > "$ck/ckpt-$ts.json"
+  # keep the newest two
+  ls -1 "$ck"/ckpt-*.img.zst | sort | head -n -2 | while read -r old; do
+    rm -f -- "$old" "${old%.img.zst}.json"
+  done
+  (( was_paused )) || rm -f "$ROOT/control/pause"
+  say "checkpoint $ts at step $steps ($(du -h "$ck/ckpt-$ts.img.zst" | cut -f1))"
+}
+
+cmd_restore() {
+  local force=0 ifneeded=0
+  for a in "$@"; do
+    case $a in --force) force=1 ;; --if-needed) ifneeded=1 ;; *) die "restore: unknown option $a" ;; esac
+  done
+  if mountpoint -q "$ROOT"; then
+    (( ifneeded )) && { say "$ROOT is mounted; nothing to restore"; return 0; }
+    (( force )) || die "$ROOT is mounted; use --force to replace it with the newest checkpoint"
+    cmd_stop || true
+    "$P/scripts/ramdisk.sh" destroy "$ROOT"
+  fi
+  local ck="$RUN/checkpoints" img json bytes
+  img=$(ls -1 "$ck"/ckpt-*.img.zst 2>/dev/null | sort | tail -1)
+  [[ -n "$img" ]] || die "no checkpoint in $ck"
+  json="${img%.img.zst}.json"
+  bytes=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["device_bytes"])' "$json")
+  sudo modprobe zram
+  local dev; dev=$(sudo zramctl --find --size "$bytes" --algorithm zstd)
+  [[ -n "$dev" ]] || die "no free zram device"
+  zstd -q -dc "$img" | sudo dd of="$dev" bs=4M conv=sparse status=none
+  sudo mkdir -p "$ROOT"
+  sudo mount -o noatime,nodiratime "$dev" "$ROOT"
+  sudo chown "$(id -u):$(id -g)" "$ROOT"
+  local want got
+  want=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state_sha256",""))' "$json")
+  got=$(python3 -I "$P/tools/statehash.py" "$ROOT")
+  if [[ -n "$want" && "$want" != "$got" ]]; then
+    die "restored state hashes to $got, checkpoint recorded $want"
+  fi
+  say "restored $(basename "$img") onto $dev at $ROOT (step $(awk '{print $1}' "$ROOT/status/driver")), state sha256 $got verified"
+}
+
+cmd_status() { python3 -I "$P/tools/status.py" "$ROOT" "$RUN" "$@"; }
+
+cmd_destroy() {
+  [[ "${1:-}" == --yes ]] || die "destroy frees the RAM disk and loses the run since the last checkpoint; pass --yes"
+  if mountpoint -q "$ROOT"; then cmd_stop || true; fi
+  systemctl --user disable curlmachine-boot.service >/dev/null 2>&1 || true
+  "$P/scripts/ramdisk.sh" destroy "$ROOT"
+}
+
+case "${1:-}" in
+  init) shift; cmd_init "$@" ;;
+  start) cmd_start ;;
+  pause) cmd_pause ;;
+  resume) cmd_resume ;;
+  stop) cmd_stop ;;
+  checkpoint) cmd_checkpoint ;;
+  restore) shift; cmd_restore "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  enable-boot) write_units; systemctl --user enable curlmachine-boot.service; say "will restore and start at boot" ;;
+  disable-boot) systemctl --user disable curlmachine-boot.service; say "boot service disabled" ;;
+  destroy) shift; cmd_destroy "$@" ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
+esac

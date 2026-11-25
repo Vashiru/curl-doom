@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOOM by curl</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap">
+<style>
+:root {
+  --paper: #e3e6e1;
+  --paper-2: #d6dad3;
+  --ink: #1f2b2d;
+  --ink-soft: #4f5c5d;
+  --line: #b9c0b9;
+  --ochre: #a8782a;
+  --ochre-soft: #e7d6b0;
+  --ok: #2e6b3f;
+  --bad: #b0261c;
+  --frame-bg: #2a2f30;
+  --font: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #1c2324; --paper-2: #232c2d; --ink: #dfe4dd; --ink-soft: #9aa6a3;
+    --line: #3a4546; --ochre: #d6a24a; --ochre-soft: #4a3c20; --ok: #6fbf83; --bad: #ff6b5c;
+    --frame-bg: #0f1415;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #1c2324; --paper-2: #232c2d; --ink: #dfe4dd; --ink-soft: #9aa6a3;
+  --line: #3a4546; --ochre: #d6a24a; --ochre-soft: #4a3c20; --ok: #6fbf83; --bad: #ff6b5c;
+  --frame-bg: #0f1415;
+}
+* { box-sizing: border-box; }
+html { background: var(--paper); }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font-family: var(--font); font-size: 17px; line-height: 1.5;
+  font-variation-settings: "wdth" 100;
+}
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--ochre); outline-offset: 3px; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 32px 16px 64px; }
+
+header h1 {
+  margin: 0; font-size: clamp(34px, 6vw, 68px); line-height: 1.02; font-weight: 800;
+  font-variation-settings: "wdth" 125; letter-spacing: -0.01em;
+}
+header p { margin: 12px 0 0; max-width: 64ch; color: var(--ink-soft); }
+
+.alarm {
+  display: none; margin: 24px 0 0; padding: 16px 20px; border: 3px solid var(--bad);
+  color: var(--bad); font-weight: 700; font-size: 20px;
+}
+.alarm.on { display: block; }
+
+.stage { display: grid; grid-template-columns: minmax(0, 960px) minmax(260px, 1fr); gap: 32px; margin-top: 32px; align-items: start; }
+@media (max-width: 980px) { .stage { grid-template-columns: 1fr; } }
+
+.frame { background: var(--frame-bg); padding: 12px; }
+.frame canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; image-rendering: crisp-edges; aspect-ratio: 320 / 200; background: #000; }
+.caption { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; margin-top: 12px; }
+.caption .which { font-weight: 700; }
+.badge { font-weight: 700; }
+.badge.ok { color: var(--ok); }
+.badge.bad { color: var(--bad); }
+.badge.wait { color: var(--ink-soft); font-weight: 500; }
+
+.exposure h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--ink-soft); }
+.pct {
+  font-size: clamp(56px, 7vw, 92px); line-height: 1; font-weight: 800;
+  font-variation-settings: "wdth" 125; font-variant-numeric: tabular-nums; margin: 6px 0 14px;
+}
+.bar { height: 14px; background: var(--ochre-soft); }
+.bar > div { height: 100%; width: 0; background: var(--ochre); transition: width .6s ease; }
+@media (prefers-reduced-motion: reduce) { .bar > div { transition: none; } }
+dl.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 20px 0 0; font-variant-numeric: tabular-nums; }
+dl.facts dt { color: var(--ink-soft); }
+dl.facts dd { margin: 0; font-weight: 600; }
+.state-line { margin-top: 16px; color: var(--ink-soft); }
+button {
+  font: inherit; font-weight: 600; color: var(--ink); background: transparent;
+  border: 2px solid var(--ink); padding: 8px 14px; cursor: pointer; margin-top: 20px;
+}
+button:hover { background: var(--paper-2); }
+
+.predict { display: none; margin-top: 24px; border: 2px dashed var(--ochre); padding: 12px; }
+.predict.on { display: block; }
+.predict canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; aspect-ratio: 320/200; opacity: .92; }
+.predict p { margin: 10px 0 0; color: var(--ink-soft); }
+.predict strong { color: var(--ink); }
+
+section.origin { margin-top: 56px; max-width: 72ch; }
+section.origin h2, section.gallery h2 { font-size: 26px; margin: 0 0 8px; font-weight: 700; font-variation-settings: "wdth" 112; }
+section.origin p { margin: 8px 0; }
+
+section.gallery { margin-top: 48px; }
+.strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px 14px; margin-top: 14px; }
+.thumb { margin: 0; }
+.thumb canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; aspect-ratio: 320/200; background: var(--frame-bg); }
+.thumb figcaption { font-size: 14px; margin-top: 4px; display: flex; justify-content: space-between; gap: 6px; }
+.thumb .src { color: var(--ink-soft); }
+.thumb.curl .src { color: var(--ink); font-weight: 700; }
+details { margin-top: 28px; }
+summary { cursor: pointer; font-weight: 600; }
+.empty { color: var(--ink-soft); margin-top: 12px; }
+
+footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-soft); font-size: 14px; }
+footer code { font-family: var(--mono); font-size: 13px; word-break: break-all; }
+footer p { margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>DOOM, computed by curl</h1>
+    <p>Every instruction of this RISC-V machine is one <code>curl</code> process doing file lookups on a RAM disk.
+       No other program computes anything. A frame takes hours.</p>
+    <div class="alarm" id="alarm" role="alert"></div>
+  </header>
+
+  <div class="stage">
+    <div>
+      <div class="frame"><canvas id="latest" width="320" height="200" role="img" aria-label="Latest frame computed by curl"></canvas></div>
+      <div class="caption">
+        <span class="which" id="latest-name">No frame from curl yet</span>
+        <span class="badge wait" id="latest-badge"></span>
+      </div>
+    </div>
+    <div class="exposure" aria-live="polite">
+      <h2 id="cur-title">Waiting for status</h2>
+      <div class="pct" id="cur-pct">–</div>
+      <div class="bar" aria-hidden="true"><div id="cur-bar"></div></div>
+      <dl class="facts">
+        <dt>Steps</dt><dd id="f-steps">–</dd>
+        <dt>Speed</dt><dd id="f-rate">–</dd>
+        <dt>Frame done in</dt><dd id="f-eta">–</dd>
+        <dt>Running for</dt><dd id="f-up">–</dd>
+        <dt>Last checkpoint</dt><dd id="f-ck">–</dd>
+      </dl>
+      <div class="state-line" id="state-line"></div>
+      <button type="button" id="predict-btn" aria-expanded="false" aria-controls="predict">Show the prediction</button>
+    </div>
+  </div>
+
+  <div class="predict" id="predict">
+    <canvas id="predicted" width="320" height="200" role="img" aria-label="Predicted frame from the simulator"></canvas>
+    <p><strong id="predict-title">Prediction</strong>: this is what the step simulator computed for this frame.
+       curl has not finished it yet, so this picture is not curl's work.</p>
+  </div>
+
+  <section class="origin">
+    <h2>Where the frames come from</h2>
+    <p id="origin-text">Loading the run manifest.</p>
+    <p>Each curl frame is checked against the simulator's copy of the same frame, byte for byte, by its SHA-256 hash.</p>
+  </section>
+
+  <section class="gallery">
+    <h2>Frames computed by curl</h2>
+    <div class="strip" id="curl-strip"></div>
+    <p class="empty" id="curl-empty">None yet. The first one appears here when curl finishes it.</p>
+    <details id="sim-details">
+      <summary id="sim-summary">Frames from the simulator, before the handoff</summary>
+      <div class="strip" id="sim-strip"></div>
+    </details>
+  </section>
+
+  <footer id="foot"></footer>
+</div>
+
+<script>
+"use strict";
+const FB_WORDS = 16000, PAL_WORDS = 192, FRAME_CHARS = (FB_WORDS + PAL_WORDS) * 8;
+const HEX = new Uint8Array(128);
+"0123456789abcdef".split("").forEach((c, i) => { HEX[c.charCodeAt(0)] = i; });
+
+let manifest = null, expected = null, expectedByHex = new Map();
+const shown = new Map();      // hex -> {sha, el}
+let latestHex = null;
+
+// A frame file: 16000 framebuffer words, then 192 palette words; each word is
+// 8 hex digits, most significant first; byte at address A is the word's
+// lowest byte (little-endian), i.e. its last two digits.
+function decode(text) {
+  const bytes = new Uint8Array((FB_WORDS + PAL_WORDS) * 4);
+  for (let w = 0; w < FB_WORDS + PAL_WORDS; w++) {
+    const o = w * 8;
+    for (let b = 0; b < 4; b++) {
+      const p = o + (3 - b) * 2;
+      bytes[w * 4 + b] = (HEX[text.charCodeAt(p)] << 4) | HEX[text.charCodeAt(p + 1)];
+    }
+  }
+  return { pix: bytes.subarray(0, 64000), pal: bytes.subarray(64000, 64768) };
+}
+
+function paint(canvas, text) {
+  const { pix, pal } = decode(text);
+  const ctx = canvas.getContext("2d");
+  const img = ctx.createImageData(320, 200);
+  for (let i = 0; i < 64000; i++) {
+    const c = pix[i] * 3;
+    img.data[i * 4] = pal[c]; img.data[i * 4 + 1] = pal[c + 1]; img.data[i * 4 + 2] = pal[c + 2]; img.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+async function getText(url) {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(url + ": " + r.status);
+  return r.text();
+}
+async function getJSON(url) { return JSON.parse(await getText(url)); }
+
+function fmtDur(s) {
+  if (s == null || !isFinite(s)) return "–";
+  s = Math.max(0, Math.round(s));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d} d ${h} h`;
+  if (h) return `${h} h ${m} min`;
+  if (m) return `${m} min`;
+  return `${s} s`;
+}
+const num = n => n == null ? "–" : n.toLocaleString("en-US");
+
+function verdict(hex, sha) {
+  const e = expectedByHex.get(hex);
+  if (!sha) return { cls: "wait", text: "being written" };
+  if (!e) return { cls: "wait", text: "no simulator copy to compare" };
+  return e.sha256 === sha ? { cls: "ok", text: "✓ matches the simulator" }
+                          : { cls: "bad", text: "✗ does not match the simulator" };
+}
+
+function isCurl(n) { return manifest && n >= manifest.handoff_frame; }
+
+const lazy = new IntersectionObserver(entries => {
+  for (const en of entries) {
+    if (!en.isIntersecting) continue;
+    lazy.unobserve(en.target);
+    const c = en.target;
+    getText(c.dataset.src).then(t => { if (t.length === FRAME_CHARS) paint(c, t); }).catch(() => {});
+  }
+}, { rootMargin: "400px" });
+
+function thumb(f, curl) {
+  const fig = document.createElement("figure");
+  fig.className = "thumb" + (curl ? " curl" : "");
+  const c = document.createElement("canvas");
+  c.width = 320; c.height = 200;
+  c.dataset.src = `/frames/${f.hex}.hex`;
+  c.setAttribute("role", "img");
+  c.setAttribute("aria-label", `Frame ${f.n}, ${curl ? "computed by curl" : "computed by the simulator before the handoff"}`);
+  const cap = document.createElement("figcaption");
+  const left = document.createElement("span");
+  left.textContent = `Frame ${f.n}`;
+  const right = document.createElement("span");
+  right.className = "src";
+  if (curl) {
+    const v = verdict(f.hex, f.sha256);
+    right.textContent = v.cls === "ok" ? "curl ✓" : v.cls === "bad" ? "curl ✗" : "curl";
+    right.style.color = v.cls === "bad" ? "var(--bad)" : v.cls === "ok" ? "var(--ok)" : "";
+  } else {
+    right.textContent = "simulator (pre-handoff)";
+  }
+  cap.append(left, right);
+  fig.append(c, cap);
+  lazy.observe(c);
+  return fig;
+}
+
+async function refreshFrames() {
+  const frames = await getJSON("/api/frames");
+  const curl = frames.filter(f => isCurl(f.n)), sim = frames.filter(f => !isCurl(f.n));
+  const strip = document.getElementById("curl-strip"), simStrip = document.getElementById("sim-strip");
+  let mismatches = [];
+  for (const f of frames) {
+    const key = f.hex, prev = shown.get(key);
+    if (prev && prev.sha === f.sha256) continue;
+    const el = thumb(f, isCurl(f.n));
+    if (prev) prev.el.replaceWith(el);
+    else (isCurl(f.n) ? strip : simStrip).prepend(el);
+    shown.set(key, { sha: f.sha256, el });
+  }
+  for (const f of curl) if (verdict(f.hex, f.sha256).cls === "bad") mismatches.push(f.n);
+  document.getElementById("curl-empty").style.display = curl.length ? "none" : "";
+  document.getElementById("sim-summary").textContent =
+    `Frames 0–${manifest.handoff_frame - 1} came from the simulator, before the handoff (${sim.length} frames)`;
+  document.getElementById("sim-details").style.display = sim.length ? "" : "none";
+
+  const alarm = document.getElementById("alarm");
+  if (mismatches.length) {
+    alarm.textContent = `Frame ${mismatches.join(", ")} computed by curl does not match the simulator. ` +
+      `The machine diverged: compare the run with ./curlmachine status and the spot-check tool.`;
+    alarm.classList.add("on");
+  } else alarm.classList.remove("on");
+
+  // newest complete curl frame is the hero
+  const done = curl.filter(f => f.sha256).sort((a, b) => b.n - a.n)[0];
+  if (done && done.hex !== latestHex) {
+    latestHex = done.hex;
+    paint(document.getElementById("latest"), await getText(`/frames/${done.hex}.hex`));
+    document.getElementById("latest-name").textContent = `Frame ${done.n}, computed by curl`;
+  }
+  if (done) {
+    const v = verdict(done.hex, done.sha256), b = document.getElementById("latest-badge");
+    b.className = "badge " + v.cls; b.textContent = v.text;
+  }
+}
+
+let predictedFor = null;
+async function refreshStatus() {
+  const s = await getJSON("/api/status");
+  const d = s.driver, c = s.current;
+  document.getElementById("cur-title").textContent = c ? `curl is computing frame ${c.frame}` :
+    s.halted ? "The machine has halted" : "No frame in progress";
+  document.getElementById("cur-pct").textContent = c ? `${(c.fraction * 100).toFixed(c.fraction < 0.1 ? 2 : 1)}%` : "–";
+  document.getElementById("cur-bar").style.width = c ? `${Math.min(100, c.fraction * 100)}%` : "0";
+  document.getElementById("f-steps").textContent = c ? `${num(c.steps_done)} of ${num(c.steps_total)}` : num(d.steps);
+  const rate = d.rate_recent || d.rate;
+  document.getElementById("f-rate").textContent = rate ? `${rate.toFixed(1)} curl processes a second (${(1000 / rate).toFixed(1)} ms each)` : "–";
+  document.getElementById("f-eta").textContent = c && rate ? fmtDur(c.steps_left / rate) : "–";
+  document.getElementById("f-up").textContent = fmtDur(d.uptime);
+  document.getElementById("f-ck").textContent = s.last_checkpoint ? `${fmtDur(s.now - s.last_checkpoint.time)} ago` : "none yet";
+  let line = `Driver: ${d.state}, ${num(d.steps)} steps since the handoff.`;
+  if (s.paused_by_operator) line += " A pause was requested.";
+  if (s.fault) line += ` Fault: ${s.fault}.`;
+  document.getElementById("state-line").textContent = line;
+  if (c && c.frame !== predictedFor) {
+    predictedFor = c.frame;
+    document.getElementById("predict-title").textContent = `Prediction for frame ${c.frame}`;
+    document.getElementById("predict-btn").textContent = `Show the prediction for frame ${c.frame}`;
+    if (document.getElementById("predict").classList.contains("on")) loadPrediction();
+  }
+}
+
+async function loadPrediction() {
+  const e = expected && expected.frames.find(f => f.n === predictedFor);
+  if (!e) return;
+  try { paint(document.getElementById("predicted"), await getText(`/predicted/${e.hex}.hex`)); } catch (_) {}
+}
+
+document.getElementById("predict-btn").addEventListener("click", ev => {
+  const p = document.getElementById("predict"), on = !p.classList.contains("on");
+  p.classList.toggle("on", on);
+  ev.target.setAttribute("aria-expanded", String(on));
+  ev.target.textContent = on ? "Hide the prediction" : `Show the prediction for frame ${predictedFor ?? ""}`.trim();
+  if (on) loadPrediction();
+});
+
+function renderManifest() {
+  const m = manifest, h = m.handoff_frame;
+  document.getElementById("origin-text").textContent = h === 0
+    ? "Every frame on this page was computed by curl, including the boot."
+    : `Frames 0 to ${h - 1} were computed by the step simulator, which runs the same templates and tables in memory, ` +
+      `before the machine state was handed over to curl. Frame ${h} and every frame after it are computed by curl alone. ` +
+      `The handoff state has SHA-256 ${m.handoff_state_sha256.slice(0, 16)}….`;
+  const foot = document.getElementById("foot");
+  foot.innerHTML = "";
+  const rows = [
+    ["curl", m.curl_version],
+    ["Microcode (tables and templates)", m.microcode_sha256],
+    ["Handoff state", m.handoff_state_sha256],
+    ["Host", `${m.host.os}, kernel ${m.host.kernel}, ${m.host.cpus} CPUs`],
+    ["Run created", m.created_utc],
+  ];
+  for (const [k, v] of rows) {
+    const p = document.createElement("p");
+    const code = document.createElement("code");
+    code.textContent = v;
+    p.append(`${k}: `, code);
+    foot.append(p);
+  }
+}
+
+async function tick() {
+  try {
+    await refreshStatus();
+    await refreshFrames();
+  } catch (e) {
+    document.getElementById("state-line").textContent = `Cannot reach the server: ${e.message}. Retrying.`;
+  }
+}
+
+(async function start() {
+  try {
+    manifest = await getJSON("/api/manifest");
+    expected = await getJSON("/api/expected");
+    for (const f of expected.frames) expectedByHex.set(f.hex, f);
+    renderManifest();
+  } catch (e) {
+    document.getElementById("origin-text").textContent = `No run manifest (${e.message}). Run ./curlmachine init.`;
+    return;
+  }
+  await tick();
+  setInterval(tick, 5000);
+})();
+</script>
+</body>
+</html>

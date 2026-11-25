@@ -1,0 +1,7 @@
+third_party/
+wad/*.wad
+build/
+out/
+*.o
+__pycache__/
+run/

@@ -1,0 +1,65 @@
+--- a/i_system.c	2026-11-25 01:09:56.413551239 +0100
++++ b/i_system.c	2026-11-25 01:09:56.436006344 +0100
+@@ -136,6 +136,14 @@
+     int min_ram, default_ram;
+     int p;
+ 
++#ifdef CURLM_ZONE_BYTES
++    // curl machine: a fixed zone in .bss, sized from measurements.
++    static byte curlm_zone[CURLM_ZONE_BYTES] __attribute__((aligned(16)));
++    *size = CURLM_ZONE_BYTES;
++    printf("zone memory: %p, %x allocated for zone\n", curlm_zone, *size);
++    return curlm_zone;
++#endif
++
+     //!
+     // @arg <mb>
+     //
+--- a/z_zone.c	2026-11-25 01:09:56.413653979 +0100
++++ b/z_zone.c	2026-11-25 01:09:56.436322247 +0100
+@@ -18,6 +18,8 @@
+ 
+ 
+ #include "z_zone.h"
++
++void curlm_zone_note(int delta);  // curl machine: zone usage counters
+ #include "i_system.h"
+ #include "doomtype.h"
+ 
+@@ -139,6 +141,8 @@
+ 	    *block->user = 0;
+     }
+ 
++    curlm_zone_note(-block->size);
++
+     // mark as free
+     block->tag = PU_FREE;
+     block->user = NULL;
+@@ -273,6 +277,7 @@
+ 
+     base->user = user;
+     base->tag = tag;
++    curlm_zone_note(base->size);
+ 
+     result  = (void *) ((byte *)base + sizeof(memblock_t));
+ 
+--- a/m_menu.c	2026-11-25 01:09:56.413745296 +0100
++++ b/m_menu.c	2026-11-25 01:09:56.436644391 +0100
+@@ -74,8 +74,15 @@
+ 	
+ 
+ // Blocky mode, has default, 0 = high, 1 = normal
+-int			detailLevel = 0;
+-int			screenblocks = 10;
++// curl machine: rendering levers, set at build time (see guest/Makefile).
++#ifndef CURLM_DETAIL
++#define CURLM_DETAIL 0
++#endif
++#ifndef CURLM_SCREENBLOCKS
++#define CURLM_SCREENBLOCKS 10
++#endif
++int			detailLevel = CURLM_DETAIL;
++int			screenblocks = CURLM_SCREENBLOCKS;
+ 
+ // temp for screenblocks (0-9)
+ int			screenSize;
