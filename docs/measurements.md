@@ -153,3 +153,14 @@ total. (RV32I with the distro curl at 13.4 ms per step: 8.3 hours, 13 hours,
 Several of these ran while simulator jobs used other cores, so the live
 run's own rate (shown on the page and by `./curlmachine status`) is the
 figure to trust.
+
+## Live run (Phase 6)
+
+Started 2026-11-26 09:37 from the frame-171 handoff (step 68,449,071,
+state sha256 `93438943…`), static curl, RV32IM.
+
+| | |
+|---|---|
+| Checkpoint/restore during the run | checkpoint at step 23,744 (57 MB, 56 s); its state hash matched the simulator's at that step; `restore --force` took 3 m 21 s and the run continued from step 23,744 |
+| Frame 171, the first frame computed by curl | 5,803,376 steps, finished 13:35:34; sha256 `4c6880e9…a57c` **matches the simulator** |
+| Live rate | 390–445 steps/s (about 2.3–2.6 ms per step) on a level load with cold WAD reads |
