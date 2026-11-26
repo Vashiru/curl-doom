@@ -30,6 +30,16 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import status as st  # noqa: E402
 
 FRAME_BYTES = 16192 * 8
+
+# Cache-Control, so a CDN in front (Cloudflare) can absorb the traffic.
+# A finished frame never changes within a run (a restore recomputes the same
+# bytes), so it can be cached for a day; a partial frame or a 404 is never
+# cached. The live JSON is good for a few seconds (the page polls every 5 s).
+# After a re-init, purge the CDN's cache.
+DONE = "public, max-age=86400"
+LIVE = "public, max-age=5"
+SLOW = "public, max-age=60"
+PAGE = "public, max-age=300"
 NAME = re.compile(r"^/(frames|predicted)/([0-9a-f]{8})\.hex$")
 
 
@@ -97,35 +107,38 @@ def handler(state):
             self.end_headers()
             self.wfile.write(body)
 
-        def json(self, obj):
-            self.send(200, json.dumps(obj).encode(), "application/json")
+        def json(self, obj, cache=LIVE):
+            self.send(200, json.dumps(obj).encode(), "application/json", cache)
 
-        def file(self, path, ctype, cache="no-store"):
+        def file(self, path, ctype, cache="no-store", whole=None):
             try:
                 with open(path, "rb") as f:
                     body = f.read()
             except OSError:
                 return self.send(404, b"not found\n", "text/plain")
+            # a frame still being written must never be cached
+            if whole is not None and len(body) != whole:
+                cache = "no-store"
             self.send(200, body, ctype, cache)
 
         def do_GET(self):
             p = self.path.split("?", 1)[0]
             if p in ("/", "/index.html"):
-                return self.file(os.path.join(HERE, "index.html"), "text/html; charset=utf-8")
+                return self.file(os.path.join(HERE, "index.html"), "text/html; charset=utf-8", PAGE)
             if p == "/api/status":
                 return self.json(state.status())
             if p == "/api/frames":
                 return self.json(state.frames())
             if p == "/api/expected":
-                return self.file(os.path.join(state.run, "expected.json"), "application/json")
+                return self.file(os.path.join(state.run, "expected.json"), "application/json", SLOW)
             if p == "/api/manifest":
-                return self.file(os.path.join(state.run, "manifest.json"), "application/json")
+                return self.file(os.path.join(state.run, "manifest.json"), "application/json", SLOW)
             m = NAME.match(p)
             if m:
                 base = os.path.join(state.root, "frames") if m.group(1) == "frames" \
                     else os.path.join(state.run, "expected-frames")
-                return self.file(os.path.join(base, m.group(2) + ".hex"), "text/plain",
-                                 "max-age=60" if m.group(1) == "predicted" else "no-store")
+                return self.file(os.path.join(base, m.group(2) + ".hex"), "text/plain", DONE,
+                                 whole=FRAME_BYTES)
             self.send(404, b"not found\n", "text/plain")
 
         def do_HEAD(self):
