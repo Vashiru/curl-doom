@@ -11,6 +11,16 @@ web page shows the frames as they come out, at roughly **40 minutes per frame**.
 This is not [curl-doom](https://codeberg.org/xsawyerx/curl-doom), which runs
 DOOM on a server and uses curl as a pipe. Here curl is the CPU.
 
+## Made with AI
+
+I didn't write this code myself. The idea and the brief are mine, and so are
+the calls along the way, such as adding the M extension and building a static
+curl. The code, the tests, the docs and the measurements were written by
+Claude (Anthropic's Claude Opus, through Claude Code), working from that brief
+and checking its work against the reference emulator and simulator described
+below. Every commit it wrote says so in a `Co-Authored-By` line. Claude also
+drew the icon; OpenAI's Codex drew an alternative that wasn't used.
+
 ## How it works
 
 - The guest is [doomgeneric](https://github.com/ozkl/doomgeneric), compiled
