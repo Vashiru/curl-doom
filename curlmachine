@@ -173,12 +173,26 @@ can_suspend() {
   [[ -n "$r" && "$r" != na && "$r" != no ]]
 }
 
+# Can a user service (no login session, as under linger) hold a sleep
+# inhibitor? polkit often requires interactive authentication for that, in
+# which case systemd-inhibit fails before the driver starts.
+service_can_inhibit() {
+  systemd-run --user --wait -q /usr/bin/systemd-inhibit --what=sleep:idle \
+    --who=curlmachine --why=probe --mode=block /bin/true >/dev/null 2>&1
+}
+
 write_units() {
   mkdir -p "$UNITS"
   local exec="$P/scripts/driver.sh $ROOT"
   local curl_abs; curl_abs=$(command -v "$CURL")
   if can_suspend; then
-    exec="/usr/bin/systemd-inhibit --what=sleep:idle:handle-lid-switch --who=curlmachine --why=curl-is-computing-DOOM --mode=block $exec"
+    if service_can_inhibit; then
+      exec="/usr/bin/systemd-inhibit --what=sleep:idle --who=curlmachine --why=curl-is-computing-DOOM --mode=block $exec"
+    else
+      say "note: this host lets the system sleep, but polkit does not let a user service block it;"
+      say "      the driver runs without a sleep inhibitor (idle action: $(busctl get-property org.freedesktop.login1 \
+/org/freedesktop/login1 org.freedesktop.login1.Manager IdleAction 2>/dev/null | awk '{print $2}' | tr -d '"'))"
+    fi
   fi
   cat > "$UNITS/curlmachine-driver.service" <<EOF
 [Unit]
@@ -285,8 +299,10 @@ cmd_checkpoint() {
   sudo fsfreeze -u "$ROOT"
   trap - EXIT
   mv "$ck/ckpt-$ts.img.zst.part" "$ck/ckpt-$ts.img.zst"
-  printf '{"time": %s, "utc": "%s", "image": "ckpt-%s.img.zst", "device_bytes": %s, "driver_steps": %s, "state_sha256": "%s"}\n' \
-    "$(date +%s)" "$ts" "$ts" "$bytes" "$steps" "$sh" > "$ck/ckpt-$ts.json"
+  # the image always contains control/pause (it is taken while paused);
+  # operator_paused says whether the operator had paused the run as well
+  printf '{"time": %s, "utc": "%s", "image": "ckpt-%s.img.zst", "device_bytes": %s, "driver_steps": %s, "state_sha256": "%s", "operator_paused": %s}\n' \
+    "$(date +%s)" "$ts" "$ts" "$bytes" "$steps" "$sh" "$( (( was_paused )) && echo true || echo false)" > "$ck/ckpt-$ts.json"
   # keep the newest two
   ls -1 "$ck"/ckpt-*.img.zst | sort | head -n -2 | while read -r old; do
     rm -f -- "$old" "${old%.img.zst}.json"
@@ -324,6 +340,10 @@ cmd_restore() {
   if [[ -n "$want" && "$want" != "$got" ]]; then
     die "restored state hashes to $got, checkpoint recorded $want"
   fi
+  # undo the checkpoint's own pause; keep it if the operator had paused
+  local opaused
+  opaused=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("operator_paused", False))' "$json")
+  [[ "$opaused" == True ]] || rm -f "$ROOT/control/pause"
   say "restored $(basename "$img") onto $dev at $ROOT (step $(awk '{print $1}' "$ROOT/status/driver")), state sha256 $got verified"
 }
 

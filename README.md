@@ -83,6 +83,15 @@ make && make check               # build; rv32ui on the emulator and simulator
 ./curlmachine restore            # after a reboot; enable-boot does it automatically
 ```
 
+A checkpoint pauses the driver between two steps, freezes the file system
+and copies the zram device (about a minute; 57 MB compressed at the
+handoff). `restore` rebuilds the RAM disk from the newest checkpoint and
+checks the machine state against the hash recorded with it (about 3.5
+minutes); the run then continues from the checkpoint's step. The driver
+service holds a sleep inhibitor when the host allows a user service to take
+one; where polkit refuses that (as on this VM, whose idle action is
+`ignore`), `start` says so and runs without it.
+
 `init --handoff-frame 0` makes curl boot DOOM too: 10.7 million steps (about
 5.5 hours) before the first title frame, then 170 title-screen frames (about
 29 hours).
