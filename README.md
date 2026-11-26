@@ -147,3 +147,11 @@ web/        read-only server and page
 tests/      rv32ui environment, demo program, real-curl runner
 curlmachine the entry point
 ```
+
+## License
+
+GPL-2.0 (GNU General Public License, version 2), see [LICENSE](LICENSE).
+The guest is built from [doomgeneric](https://github.com/ozkl/doomgeneric)
+(GPL-2.0), which `scripts/fetch-deps.sh` fetches and
+`guest/doomgeneric.patch` modifies. `doom1.wad` is id Software's shareware
+IWAD; it is not part of this repository and is not covered by this license.
