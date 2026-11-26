@@ -297,6 +297,14 @@ cmd_checkpoint() {
   sudo fsfreeze -f "$ROOT"
   trap 'sudo fsfreeze -u "$ROOT" 2>/dev/null || true' EXIT
   local bytes; bytes=$(sudo blockdev --getsize64 "$dev")
+  # Drop the block device's page cache first. ext4 writes file data blocks
+  # without going through it, so a plain read of the device can return stale
+  # copies of blocks cached earlier (by the dd of a restore or an earlier
+  # checkpoint). That made a checkpoint whose next.cfg was one step old
+  # (2026-11-26). Inline files (all the 8-byte words) were not affected,
+  # because they live in inodes, which are metadata. (iflag=direct would also
+  # work, but uutils dd, the default on Ubuntu 26.04, fails with it.)
+  sudo blockdev --flushbufs "$dev"
   sudo dd if="$dev" bs=4M status=none | zstd -q -T0 -3 -o "$ck/ckpt-$ts.img.zst.part"
   sudo fsfreeze -u "$ROOT"
   trap - EXIT
@@ -333,6 +341,10 @@ cmd_restore() {
   local dev; dev=$(sudo zramctl --find --size "$bytes" --algorithm zstd)
   [[ -n "$dev" ]] || die "no free zram device"
   zstd -q -dc "$img" | sudo dd of="$dev" bs=4M conv=sparse status=none
+  # write it out and drop the block device's page cache before mounting, so
+  # nothing cached here can be returned by a later checkpoint (see above)
+  sudo sync
+  sudo blockdev --flushbufs "$dev"
   sudo mkdir -p "$ROOT"
   sudo mount -o noatime,nodiratime "$dev" "$ROOT"
   sudo chown "$(id -u):$(id -g)" "$ROOT"
