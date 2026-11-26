@@ -375,8 +375,15 @@ function renderManifest() {
   }
 }
 
+let expectedAt = Date.now();
 async function tick() {
   try {
+    // ./curlmachine expect can add hashes while the page is open
+    if (Date.now() - expectedAt > 60000) {
+      expectedAt = Date.now();
+      expected = await getJSON("/api/expected");
+      for (const f of expected.frames) expectedByHex.set(f.hex, f);
+    }
     await refreshStatus();
     await refreshFrames();
   } catch (e) {

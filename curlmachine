@@ -7,6 +7,8 @@
 #   ./curlmachine checkpoint            freeze, copy the RAM disk to run/checkpoints (keeps 2)
 #   ./curlmachine restore [--force]     rebuild the RAM disk from the newest checkpoint
 #   ./curlmachine status [--json]
+#   ./curlmachine expect N              extend the expected hashes through frame N (simulator
+#                                       only, on its own memory; the live run is not touched)
 #   ./curlmachine enable-boot | disable-boot   restore + start automatically at boot
 #   ./curlmachine destroy --yes         stop everything and free the RAM disk
 #
@@ -356,6 +358,67 @@ cmd_destroy() {
   "$P/scripts/ramdisk.sh" destroy "$ROOT"
 }
 
+# Extend run/expected.json through frame LAST. The simulator runs from boot
+# in its own memory (no --dump-state), so the RAM disk and the live run are
+# not touched. It must reproduce every frame already in expected.json
+# exactly, and the guest and microcode must be the ones the run was made
+# with, or nothing is replaced.
+cmd_expect() {
+  local last=${1:-}
+  [[ "$last" =~ ^[0-9]+$ ]] || die "usage: ./curlmachine expect LAST_FRAME"
+  [[ -f "$RUN/expected.json" && -f "$RUN/manifest.json" ]] || die "no run; ./curlmachine init first"
+  python3 -I - "$RUN/manifest.json" "$ELF" "$BUNDLE" <<'EOF' || die "guest or microcode changed since init"
+import hashlib, json, sys
+m = json.load(open(sys.argv[1]))
+elf = hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
+mc = open(sys.argv[3] + ".sha256").read().strip()
+ok = elf == m["guest_elf_sha256"] and mc == m["microcode_sha256"]
+print(f"curlmachine: guest {elf[:12]}… microcode {mc[:12]}… {'match the run' if ok else 'DO NOT match the run'}")
+sys.exit(0 if ok else 1)
+EOF
+  local new="$RUN/expected-frames.new" log="$RUN/expect.log"
+  rm -rf "$new"
+  say "simulating frames 0..$last (single core; ~200,000 steps/s); log in $log"
+  nice -n 10 "$SIM" --bundle "$BUNDLE" --elf "$ELF" --wad "$WAD" --quiet \
+       --frames $(( last + 1 )) --frames-out "$new" --stats "$RUN/expected.stats.new" >"$log" 2>&1 \
+    || die "simulator failed; see $log"
+  python3 -I - "$RUN" "$last" <<'EOF'
+import json, os, shutil, sys
+run, last = sys.argv[1], int(sys.argv[2])
+old = json.load(open(os.path.join(run, "expected.json")))
+handoff = old["handoff_frame"]
+frames = []
+for l in open(os.path.join(run, "expected.stats.new")):
+    if l.startswith("#"):
+        continue
+    hexn, steps, end, sha = l.split()
+    n = int(hexn, 16)
+    frames.append({"n": n, "hex": hexn, "steps": int(steps), "end": int(end), "sha256": sha,
+                   "source": "simulator" if n < handoff else "expected"})
+if len(frames) != last + 1:
+    sys.exit(f"curlmachine: simulator produced {len(frames)} frames, wanted {last + 1}")
+for a, b in zip(old["frames"], frames):
+    if (a["hex"], a["steps"], a["end"], a["sha256"]) != (b["hex"], b["steps"], b["end"], b["sha256"]):
+        sys.exit(f"curlmachine: frame {a['n']} differs from the existing expected.json; nothing replaced")
+old_frames = old["frames"]
+old["frames"] = frames
+tmp = os.path.join(run, "expected.json.new")
+json.dump(old, open(tmp, "w"), indent=1)
+ef, nf = os.path.join(run, "expected-frames"), os.path.join(run, "expected-frames.new")
+# copy the new frame files into place first, then swap the index, so the
+# page never sees an entry whose image is missing
+for name in os.listdir(nf):
+    dst = os.path.join(ef, name)
+    if not os.path.exists(dst):
+        shutil.move(os.path.join(nf, name), dst)
+shutil.rmtree(nf)
+os.replace(os.path.join(run, "expected.stats.new"), os.path.join(run, "expected.stats.full"))
+os.replace(tmp, os.path.join(run, "expected.json"))
+print(f"curlmachine: frames 0..{len(old_frames) - 1} reproduced exactly; expected hashes now "
+      f"cover curl frames {handoff}..{last} (reload the page to see them)")
+EOF
+}
+
 case "${1:-}" in
   init) shift; cmd_init "$@" ;;
   start) cmd_start ;;
@@ -365,6 +428,7 @@ case "${1:-}" in
   checkpoint) cmd_checkpoint ;;
   restore) shift; cmd_restore "$@" ;;
   status) shift; cmd_status "$@" ;;
+  expect) shift; cmd_expect "$@" ;;
   enable-boot) write_units; systemctl --user enable curlmachine-boot.service; say "will restore and start at boot" ;;
   disable-boot) systemctl --user disable curlmachine-boot.service; say "boot service disabled" ;;
   destroy) shift; cmd_destroy "$@" ;;

@@ -81,7 +81,14 @@ make && make check               # build; rv32ui on the emulator and simulator
 ./curlmachine pause | resume | stop
 ./curlmachine checkpoint         # also runs every 6 h; keeps the last 2
 ./curlmachine restore            # after a reboot; enable-boot does it automatically
+./curlmachine expect 2000        # expected hashes through frame 2000 (init makes 40)
 ```
+
+`expect` reruns the simulator from boot in its own memory, never on the RAM
+disk, so it can run beside the live run (about 2.75 hours to frame 2000 on
+one core). It replaces nothing unless it reproduces every frame already in
+`run/expected.json` exactly with the same guest and microcode. Open pages
+pick up the new hashes within a minute.
 
 A checkpoint pauses the driver between two steps, freezes the file system
 and copies the zram device (about a minute; 57 MB compressed at the
