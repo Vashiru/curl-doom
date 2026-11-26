@@ -110,6 +110,33 @@ section.gallery { margin-top: 48px; }
 .thumb figcaption { font-size: 14px; margin-top: 4px; display: flex; justify-content: space-between; gap: 6px; }
 .thumb .src { color: var(--ink-soft); }
 .thumb.curl .src { color: var(--ink); font-weight: 700; }
+/* frames open in the viewer: the whole thumbnail (and the big frame) is a button */
+button.open { display: block; width: 100%; margin: 0; padding: 0; border: 0; background: none; cursor: zoom-in; }
+button.open:hover { background: none; }
+button.open:hover canvas { outline: 3px solid var(--ochre); outline-offset: -3px; }
+.frame button.open:hover canvas { outline-offset: 0; }
+
+dialog.viewer {
+  border: 0; padding: 16px; margin: auto; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px);
+  background: var(--paper); color: var(--ink); box-sizing: border-box;
+}
+dialog.viewer::backdrop { background: rgba(10, 14, 15, .86); }
+body:has(dialog.viewer[open]) { overflow: hidden; }
+.viewer-top, .viewer-bottom { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.viewer-top { justify-content: space-between; margin-bottom: 12px; }
+.viewer-top h2 { margin: 0; font-size: 20px; font-variation-settings: "wdth" 112; }
+.viewer-bottom { margin-top: 12px; }
+.viewer-bottom .meta { flex: 1 1 260px; color: var(--ink-soft); font-size: 15px; }
+.viewer-bottom .meta code { font-family: var(--mono); font-size: 13px; }
+.viewer button { margin: 0; padding: 6px 12px; }
+.viewer button:disabled { opacity: .35; cursor: default; background: transparent; }
+.viewer canvas {
+  display: block; background: #000; image-rendering: pixelated; image-rendering: crisp-edges;
+  width: min(1280px, calc(100vw - 64px), calc((100dvh - 190px) * 1.6)); height: auto; aspect-ratio: 320 / 200;
+}
+.viewer .hint { color: var(--ink-soft); font-size: 13px; }
+@media (max-width: 640px) { .viewer .hint { display: none; } }
+
 details { margin-top: 28px; }
 summary { cursor: pointer; font-weight: 600; }
 .empty { color: var(--ink-soft); margin-top: 12px; }
@@ -131,7 +158,7 @@ footer p { margin: 4px 0; }
 
   <div class="stage">
     <div>
-      <div class="frame"><canvas id="latest" width="320" height="200" role="img" aria-label="Latest frame computed by curl"></canvas></div>
+      <div class="frame"><button type="button" class="open" id="latest-open" aria-label="Enlarge the latest frame computed by curl"><canvas id="latest" width="320" height="200" aria-hidden="true"></canvas></button></div>
       <div class="caption">
         <span class="which" id="latest-name">No frame from curl yet</span>
         <span class="badge wait" id="latest-badge"></span>
@@ -178,6 +205,21 @@ footer p { margin: 4px 0; }
   <footer id="foot"></footer>
 </div>
 
+<dialog class="viewer" id="viewer" aria-labelledby="viewer-title">
+  <div class="viewer-top">
+    <h2 id="viewer-title">Frame</h2>
+    <button type="button" id="viewer-close" aria-label="Close">Close ✕</button>
+  </div>
+  <canvas id="viewer-canvas" width="320" height="200" role="img" aria-label=""></canvas>
+  <div class="viewer-bottom">
+    <button type="button" id="viewer-prev" aria-label="Previous (older) frame">← Older</button>
+    <button type="button" id="viewer-next" aria-label="Next (newer) frame">Newer →</button>
+    <span class="meta" id="viewer-meta"></span>
+    <span class="hint">← → to step, Esc to close</span>
+    <button type="button" id="viewer-save">Download PNG</button>
+  </div>
+</dialog>
+
 <script>
 "use strict";
 const FB_WORDS = 16000, PAL_WORDS = 192, FRAME_CHARS = (FB_WORDS + PAL_WORDS) * 8;
@@ -186,7 +228,8 @@ const HEX = new Uint8Array(128);
 
 let manifest = null, expected = null, expectedByHex = new Map();
 const shown = new Map();      // hex -> {sha, el}
-let latestHex = null;
+const frameByN = new Map();   // frame number -> {f, canvas, curl}, for the viewer
+let latestHex = null, latestN = null;
 
 // A frame file: 16000 framebuffer words, then 192 palette words; each word is
 // 8 hex digits, most significant first; byte at address A is the word's
@@ -212,6 +255,7 @@ function paint(canvas, text) {
     img.data[i * 4] = pal[c]; img.data[i * 4 + 1] = pal[c + 1]; img.data[i * 4 + 2] = pal[c + 2]; img.data[i * 4 + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
+  canvas.dataset.painted = "1";
 }
 
 async function getText(url) {
@@ -257,8 +301,13 @@ function thumb(f, curl) {
   const c = document.createElement("canvas");
   c.width = 320; c.height = 200;
   c.dataset.src = `/frames/${f.hex}.hex`;
-  c.setAttribute("role", "img");
-  c.setAttribute("aria-label", `Frame ${f.n}, ${curl ? "computed by curl" : "computed by the simulator before the handoff"}`);
+  c.setAttribute("aria-hidden", "true");
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "open";
+  open.setAttribute("aria-label", `Enlarge frame ${f.n}, ${curl ? "computed by curl" : "computed by the simulator before the handoff"}`);
+  open.append(c);
+  open.addEventListener("click", () => viewer.show(f.n));
   const cap = document.createElement("figcaption");
   const left = document.createElement("span");
   left.textContent = `Frame ${f.n}`;
@@ -272,7 +321,7 @@ function thumb(f, curl) {
     right.textContent = "simulator (pre-handoff)";
   }
   cap.append(left, right);
-  fig.append(c, cap);
+  fig.append(open, cap);
   lazy.observe(c);
   return fig;
 }
@@ -289,7 +338,9 @@ async function refreshFrames() {
     if (prev) prev.el.replaceWith(el);
     else (isCurl(f.n) ? strip : simStrip).prepend(el);
     shown.set(key, { sha: f.sha256, el });
+    frameByN.set(f.n, { f, canvas: el.querySelector("canvas"), curl: isCurl(f.n) });
   }
+  viewer.refresh();
   for (const f of curl) if (verdict(f.hex, f.sha256).cls === "bad") mismatches.push(f.n);
   document.getElementById("curl-empty").style.display = curl.length ? "none" : "";
   document.getElementById("sim-summary").textContent =
@@ -306,7 +357,7 @@ async function refreshFrames() {
   // newest complete curl frame is the hero
   const done = curl.filter(f => f.sha256).sort((a, b) => b.n - a.n)[0];
   if (done && done.hex !== latestHex) {
-    latestHex = done.hex;
+    latestHex = done.hex; latestN = done.n;
     paint(document.getElementById("latest"), await getText(`/frames/${done.hex}.hex`));
     document.getElementById("latest-name").textContent = `Frame ${done.n}, computed by curl`;
   }
@@ -347,6 +398,90 @@ async function loadPrediction() {
   if (!e) return;
   try { paint(document.getElementById("predicted"), await getText(`/predicted/${e.hex}.hex`)); } catch (_) {}
 }
+
+// The viewer: one frame enlarged, stepping through every frame the page knows.
+const viewer = (() => {
+  const dlg = document.getElementById("viewer"), cv = document.getElementById("viewer-canvas");
+  const prev = document.getElementById("viewer-prev"), next = document.getElementById("viewer-next");
+  let cur = null, token = 0;
+  const numbers = () => [...frameByN.keys()].sort((a, b) => a - b);
+
+  function label(e) {
+    if (!e.curl) return "computed by the simulator, before the handoff";
+    const v = verdict(e.f.hex, e.f.sha256);
+    return v.cls === "ok" ? "computed by curl · ✓ matches the simulator"
+         : v.cls === "bad" ? "computed by curl · ✗ does not match the simulator"
+         : "computed by curl · " + v.text;
+  }
+  function refresh() {
+    if (cur == null || !dlg.open) return;
+    const ns = numbers(), i = ns.indexOf(cur);
+    prev.disabled = i <= 0;
+    next.disabled = i < 0 || i >= ns.length - 1;
+  }
+  async function show(n) {
+    const e = frameByN.get(n);
+    if (!e) return;
+    cur = n;
+    const t = ++token;
+    document.getElementById("viewer-title").textContent = `Frame ${n}`;
+    const meta = document.getElementById("viewer-meta");
+    meta.textContent = label(e);
+    if (e.f.sha256) {
+      const code = document.createElement("code");
+      code.textContent = e.f.sha256.slice(0, 16) + "…";
+      code.title = "SHA-256 " + e.f.sha256;
+      meta.append(" · sha256 ", code);
+    }
+    cv.setAttribute("aria-label", `Frame ${n}, ${label(e)}`);
+    if (!dlg.open) dlg.showModal();
+    refresh();
+    const ctx = cv.getContext("2d");
+    if (e.canvas && e.canvas.dataset.painted) {
+      ctx.drawImage(e.canvas, 0, 0);
+    } else {
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, 320, 200);
+      try {
+        const txt = await getText(`/frames/${e.f.hex}.hex`);
+        if (t === token && txt.length === FRAME_CHARS) paint(cv, txt);
+      } catch (_) {}
+    }
+  }
+  function step(d) {
+    const ns = numbers(), j = ns.indexOf(cur) + d;
+    if (j >= 0 && j < ns.length) show(ns[j]);
+  }
+  function save() {
+    // 4x, nearest neighbour, so the saved picture keeps its pixels
+    const big = document.createElement("canvas");
+    big.width = 1280; big.height = 800;
+    const g = big.getContext("2d");
+    g.imageSmoothingEnabled = false;
+    g.drawImage(cv, 0, 0, 1280, 800);
+    big.toBlob(b => {
+      if (!b) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b);
+      a.download = `doom-by-curl-frame-${cur}.png`;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }, "image/png");
+  }
+  prev.addEventListener("click", () => step(-1));
+  next.addEventListener("click", () => step(1));
+  document.getElementById("viewer-close").addEventListener("click", () => dlg.close());
+  document.getElementById("viewer-save").addEventListener("click", save);
+  dlg.addEventListener("click", ev => {   // a click on the backdrop, outside the dialog's box
+    const r = dlg.getBoundingClientRect();
+    if (ev.target === dlg && (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom)) dlg.close();
+  });
+  dlg.addEventListener("keydown", ev => {
+    if (ev.key === "ArrowLeft") { ev.preventDefault(); step(-1); }
+    else if (ev.key === "ArrowRight") { ev.preventDefault(); step(1); }
+  });
+  document.getElementById("latest-open").addEventListener("click", () => { if (latestN != null) show(latestN); });
+  return { show, refresh };
+})();
 
 document.getElementById("predict-btn").addEventListener("click", ev => {
   const p = document.getElementById("predict"), on = !p.classList.contains("on");
