@@ -1,12 +1,16 @@
-# Builds build/guest/doom.elf: doomgeneric for RV32I (no M), freestanding,
-# picolibc, libgcc for software multiply/divide.
+# Builds build/guest/doom.elf: doomgeneric for RV32IM (multiply/divide in
+# hardware, i.e. as lookups), freestanding, picolibc, libgcc.
 #
-#   make -C guest [ZONE_KB=...] [HEAP_KB=...] [STACK_KB=...] [SCREENBLOCKS=10] [DETAIL=0]
+#   make -C guest [ISA=rv32im|rv32i] [ZONE_KB=...] [HEAP_KB=...] [STACK_KB=...] [SCREENBLOCKS=10] [DETAIL=0]
+#
+# ISA=rv32i builds the earlier machine's guest (software multiply/divide in
+# libgcc), for comparison; the machine runs either.
 ROOT      := $(abspath ..)
+ISA       ?= rv32im
 DG        := $(ROOT)/third_party/doomgeneric/doomgeneric
-OUT       := $(ROOT)/build/guest
+OUT       := $(ROOT)/build/guest$(if $(filter rv32im,$(ISA)),,-$(ISA))
 PICO      := /usr/lib/picolibc/riscv64-unknown-elf
-LIBGCC    := $(shell riscv64-unknown-elf-gcc -march=rv32i -mabi=ilp32 -print-libgcc-file-name)
+LIBGCC    := $(shell riscv64-unknown-elf-gcc -march=$(ISA) -mabi=ilp32 -print-libgcc-file-name)
 
 ZONE_KB      ?= 1024
 HEAP_KB      ?= 384
@@ -15,7 +19,7 @@ SCREENBLOCKS ?= 10
 DETAIL       ?= 0
 
 CC := clang
-ARCH := --target=riscv32-unknown-elf -march=rv32i -mabi=ilp32
+ARCH := --target=riscv32-unknown-elf -march=$(ISA) -mabi=ilp32
 CFLAGS := $(ARCH) -O2 -g -ffreestanding -fno-strict-aliasing -fwrapv -fcommon \
   -fno-pic -mno-relax -fno-asynchronous-unwind-tables \
   -isystem $(PICO)/include -I$(OUT)/src -I$(ROOT)/guest \
@@ -62,7 +66,7 @@ $(OUT)/crt0.o: $(ROOT)/guest/crt0.S
 	$(CC) $(ARCH) -c $< -o $@
 
 $(OUT)/doom.elf: $(OBJS) $(ROOT)/guest/link.ld
-	$(CC) $(LDFLAGS) $(OBJS) $(PICO)/lib/rv32i/ilp32/libc.a $(LIBGCC) -o $@
+	$(CC) $(LDFLAGS) $(OBJS) $(PICO)/lib/$(ISA)/ilp32/libc.a $(LIBGCC) -o $@
 	llvm-size $@
 
 clean:

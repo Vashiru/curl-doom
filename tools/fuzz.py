@@ -11,6 +11,7 @@ instruction next); then both must refuse to run the step.
     fuzz.py WORKDIR [--per-kind N] [--seed S] [--jobs J]
 
 WORKDIR/shared/{lut,tpl} must hold the unpacked microcode (gen.py --tree).
+The curl under test is $CURL (default: curl on PATH).
 """
 import argparse
 import concurrent.futures as cf
@@ -21,6 +22,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
+CURL = os.environ.get("CURL", "curl")  # the curl that runs the machine
 sys.path.insert(0, os.path.join(ROOT, "gen"))
 import gen  # noqa: E402
 from memmap import FB_BASE, FB_BYTES, IO_BASE, IO_BYTES, mempath  # noqa: E402
@@ -189,7 +191,7 @@ def tree(path):
 
 
 def run_curl(path):
-    r = subprocess.run(["curl", "-q", "-K", "next.cfg"], cwd=path, capture_output=True)
+    r = subprocess.run([CURL, "-q", "-K", "next.cfg"], cwd=path, capture_output=True)
     return path, r.returncode
 
 

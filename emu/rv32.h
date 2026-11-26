@@ -1,6 +1,7 @@
-/* rv32.h: plain RV32I reference core (little-endian), header-only.
+/* rv32.h: plain RV32IM reference core (little-endian), header-only.
  *
- * Deliberately boring: a switch over the base instruction set, three
+ * Deliberately boring: a switch over the base instruction set plus the M
+ * extension (multiply/divide, written straight from the spec), three
  * memory regions from curlm.h, and hard errors for anything a correct
  * guest never does (unmapped or misaligned access, writes to the WAD,
  * illegal instructions). ecall and ebreak stop the core and report why. */
@@ -28,6 +29,8 @@ struct rv32 {
     struct rv_region reg[4];
     int nreg;
     uint64_t icount;
+    uint64_t mcount; /* M-extension instructions executed */
+    uint64_t dcount; /* of which div, divu, rem, remu */
     char fault[160];
     /* the last store, for lockstep: word address and count (0 or 1) */
     uint32_t st_addr;
@@ -180,6 +183,22 @@ static inline int rv_step(struct rv32 *c)
         break;
     }
     case 0x33: /* op */
+        if (f7 == 1) { /* M extension */
+            int32_t sa = (int32_t)a, sb = (int32_t)b;
+            c->mcount++;
+            c->dcount += f3 >= 4;
+            switch (f3) {
+            case 0: v = a * b; break;
+            case 1: v = (uint32_t)((uint64_t)((int64_t)sa * sb) >> 32); break;
+            case 2: v = (uint32_t)((uint64_t)((int64_t)sa * (int64_t)(uint64_t)b) >> 32); break;
+            case 3: v = (uint32_t)(((uint64_t)a * b) >> 32); break;
+            case 4: v = b == 0 ? 0xffffffffu : (sa == INT32_MIN && sb == -1) ? a : (uint32_t)(sa / sb); break;
+            case 5: v = b == 0 ? 0xffffffffu : a / b; break;
+            case 6: v = b == 0 ? a : (sa == INT32_MIN && sb == -1) ? 0 : (uint32_t)(sa % sb); break;
+            case 7: v = b == 0 ? a : a % b; break;
+            }
+            break;
+        }
         if (f7 != 0 && !(f7 == 0x20 && (f3 == 0 || f3 == 5)))
             goto illegal;
         switch (f3) {

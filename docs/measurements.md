@@ -1,7 +1,9 @@
 # Measurements
 
-Everything here was measured on the target machine. Earlier Mac numbers are
-not used anywhere.
+Everything here was measured on the target machine. The machine was first
+built as RV32I and run by the distro curl (2026-11-24/25). On 2026-11-26 the
+owner approved the M extension and a static curl; both sets of numbers are
+kept below so the effect of each change is visible.
 
 ## Host (Phase 0)
 
@@ -11,26 +13,28 @@ not used anywhere.
 | Kernel | 7.0.0-43-generic (KVM guest) |
 | CPU | 24 × Intel Xeon E5-2650 v4 @ 2.20 GHz (1 thread per core) |
 | RAM | 60 GiB, no swap |
-| curl | 8.18.0 (Ubuntu package 8.18.0-1ubuntu2.8), OpenSSL 3.5.5, 33 shared libraries |
-| Toolchain | clang 21.1.8, lld, picolibc 1.8.10 (rv32i/ilp32), libgcc 14.2.0 (rv32i/ilp32) |
+| System curl | 8.18.0 (Ubuntu package 8.18.0-1ubuntu2.8), OpenSSL 3.5.5, 33 shared libraries |
+| Machine's curl | upstream 8.18.0, static, `file://` only (`scripts/build-curl.sh`), 1.6 MB, sha256 `b91b01baa9856e6afd271e9ad18e4a1f69882c9a8e09a0d5fce1cfef67e0a1f5` |
+| Toolchain | clang 21.1.8, lld, picolibc 1.8.10 (rv32im/ilp32), libgcc 14.2.0 (rv32im/ilp32) |
 
-The distro's curl is new enough (the design needs 8.12+ for byte ranges on
-variables), so no curl build is pinned.
+## Cost of one curl process
 
-## Cost of one curl process (Phase 0)
+From `scripts/probe-curl.sh` (400 sequential runs each, machine otherwise
+idle, 2026-11-26; `docs/curl-primitives.md`). Earlier runs gave 10.9–13.4 ms
+for the distro curl and 1.7 ms for the machine's curl:
 
-From `scripts/probe-curl.sh` (400 sequential runs; see `docs/curl-primitives.md`):
+| What | distro curl, ms | machine's curl, ms |
+|---|---|---|
+| fork+exec of `/bin/true` from bash | 1.39 | 1.39 |
+| `curl -q -K cfg` with one file:// transfer | 9.57 | 1.53 |
+| same with 100 chained `--expand-variable @file` lookups | 10.71 | 2.38 |
 
-| What | ms |
-|---|---|
-| fork+exec of `/bin/true` from bash | 1.59 |
-| `curl -q -K cfg` with one file:// transfer | 13.39 |
-| same with 100 chained `--expand-variable @file` lookups | 15.24 |
+One lookup costs about 9–11 µs with either binary. The distro binary's
+start-up is mostly loading its 33 shared libraries (143 `mmap`s, 3,733
+relocations) and initialising OpenSSL. The static binary starts barely
+slower than `/bin/true`, so a step is now mostly fork+exec plus the lookups.
 
-One lookup costs ~10–20 µs; process start dominates. `strace`/`LD_DEBUG`
-show the start-up is mostly loading curl's 33 shared libraries (143 `mmap`s,
-3,733 relocations). A static, file://-only curl would start several times
-faster; that would mean switching curl, so it has not been done.
+Both binaries pass all 28 probes.
 
 ## Storage cost per file (Phase 0, `scripts/measure-storage.sh`)
 
@@ -52,40 +56,47 @@ faster; that would mean switching curl, so it has not been done.
 Warm-cache lookup speed is the same within noise (an earlier run gave brd 8.0,
 zram 23.5, tmpfs 8.5 µs). **Chosen: ext4 with inline_data on zram**: 43 B per file
 of RAM that cannot be given back, against 528 B (brd) and ~5 KB (tmpfs). The
-page cache and slab above it are reclaimable. The live machine (2.25M files)
-uses about 60 MiB of zram.
+page cache and slab above it are reclaimable. The live machine (2.40M files)
+uses 85 MiB of RAM for its zram device.
 
 ## DOOM on the reference emulator (Phase 1)
 
-Build: doomgeneric (commit e257a09), RV32I, `-O2`, zone 1 MiB, heap 384 KiB,
-stack 32 KiB, `screenblocks` 10, detail high (DOOM's defaults), `-singletics`.
-Runs: `refemu` for 300 frames (`out/ref300b.stats`) and 8,000 frames
-(`out/long2.stats`, the whole demo cycle).
+Build: doomgeneric (commit e257a09), `-O2`, zone 1 MiB, heap 384 KiB, stack
+32 KiB, `screenblocks` 10, detail high (DOOM's defaults), `-singletics`.
+Runs: `refemu` for 300 frames (`out/ref300m.stats`, RV32I: `out/ref300b.stats`)
+and 8,000 frames, the whole demo cycle (`out/long-m.stats`, RV32I:
+`out/long2.stats`).
 
-| | instructions |
-|---|---|
-| Boot, up to the first frame | 15,061,192 |
-| Title screen frame (frames 1–170) | 341,253 on average |
-| Frame 171 (DEMO1 level load + first wipe step) | 7,381,763 |
-| Melt wipe (frames 172–211, all 40) | 4,087,833 in total |
-| Gameplay frame, average over 7,517 frames | 2,301,392 |
-| Gameplay frame, median / p90 / p99 / max | 2,248,816 / 2,918,229 / 3,495,184 / 7,640,123 (level load) |
-| Boot + 300 frames | 257,137,352 |
+| instructions | RV32I | RV32IM |
+|---|---|---|
+| Boot, up to the first frame | 15,061,192 | 10,730,826 |
+| Title screen frame (frames 1–170) | 341,253 on average | 339,519 |
+| Frame 171 (DEMO1 level load + first wipe step) | 7,381,763 | 5,803,376 |
+| Melt wipe (frames 172–211, all 40) | 4,087,833 in total | 2,915,078 |
+| Gameplay frame (frames 212–7999), average | 2,230,969 | 1,236,980 |
+| Gameplay frame, median / p90 / p99 / max | 2,265,831 / 2,924,551 / 3,498,016 / 7,640,123 | 1,256,400 / 1,498,270 / 1,674,266 / 6,129,805 |
+| Boot + 300 frames | 257,137,352 | 174,834,973 |
 
-Software multiply/divide (libgcc `__mulsi3`, `__muldi3`, `__udivsi3`, `__divdi3`, …):
-**31% of boot + 300 frames, 43.6% of the 8,000-frame run**. Top of the
-8,000-frame profile: `R_DrawColumn` 23.3%, `__muldi3` 21.8%, `__mulsi3` 13.9%,
-`R_DrawSpan` 12.8%, `__udivsi3` 6.9%. `__muldi3` is DOOM's `FixedMul`. So
-software multiply is the single largest cost; the M extension (as lookups) is
-the obvious lever, and is left as a decision for the owner.
+The RV32IM build renders frames 0–299 byte-identical to the RV32I build.
 
-Memory, over the 8,000-frame run:
+RV32I: software multiply/divide (libgcc `__mulsi3`, `__muldi3`, `__udivsi3`,
+`__divdi3`, …) was **31% of boot + 300 frames and 43.6% of the 8,000-frame
+run**; `__muldi3` (DOOM's `FixedMul`) alone was 21.8%.
+
+RV32IM: a gameplay frame has 7,648 M instructions on average, 1,256 of them
+divides (`div`, `divu`, `rem`, `remu`). The only software division left is
+`__divdi3` (64-bit division, for `FixedDiv`) at 0.56%, which libgcc
+implements with shifts and subtractions even for RV32IM.
+The profile is the renderer: `R_DrawColumn` 41.2%, `R_DrawSpan` 23.0%,
+`R_RenderSegLoop` 7.9%.
+
+Memory, over the 8,000-frame run (the same for both builds):
 
 | | peak | configured | margin |
 |---|---|---|---|
 | Zone (bytes in non-free blocks) | 703,172 | 1,048,576 | +49% |
 | malloc heap (sbrk) | 291,772 | 393,216 | +35% |
-| Stack (lowest sp) | 1,344 | 32,768 | ×24 |
+| Stack (lowest sp) | 1,344 (RV32I), 1,056 (RV32IM) | 32,768 | ×24 |
 
 A build with the 1 MiB zone renders frames 0–299 byte-identical to the 6 MiB
 build, and plays the whole 8,000-frame demo cycle without an error.
@@ -96,39 +107,49 @@ so the clock advances exactly one tic per frame.
 
 ## Step simulator (Phase 2)
 
-Microcode: 629,157 table files + 43 templates, bundle sha256
-`e927b5cb4673ddd4ed31aae4f7e98704099fbfb22f71778350091257def33473`.
+| | RV32I | RV32IM |
+|---|---|---|
+| Microcode files (tables + templates) | 629,157 + 43 | 764,341 + 51 |
+| Bundle sha256 | `e927b5cb…f33473` | `c80e8bf5d0a8a2452fd34977606e96d440288dbc52a1e60820f93232ee749d19` |
+| Boot + 300 frames, steps | 257,137,353 | 174,834,974 |
+| Lookups per step (DOOM, boot + 300 frames) | 21.9 | 21.8 |
+| Lockstep with the reference core | OK, 300/300 frames identical | OK, 300/300 frames identical (and identical to RV32I's) |
+| Lockstep speed | ~175,000 steps/s (1,469 s) | ~170,600 steps/s (1,025 s) |
 
-- **curl rounds per instruction: 1.** One curl process executes one RV32I
+- **curl rounds per instruction: 1.** One curl process executes one
   instruction (fetch, decode, execute, next-pc, decode of the next
-  instruction's kind) with 10–27 file lookups; a machine start adds one
-  `boot` step. Boot + 300 frames = 257,137,353 steps.
-- Lookups per instruction (DOOM, boot + 300 frames): 21.9 on average
-  (5.64 billion lookups / 257 million steps).
-- rv32ui: 40/40 pass in lockstep. Boot + 300 frames in lockstep with the
-  reference core: registers and pc compared after every instruction, every
-  written word compared, full memory compared at the end, all 300 frames
-  byte-identical. Wall time 1,469 s.
-- Speed: **~175,000 steps/s** in lockstep, ~200,000 without (target was
-  1,000,000; not reached). The time goes to cache and TLB misses walking a
-  ~2.3 million-entry in-memory file tree; see `sim/curlsim.c` for what was
-  done (trie with direct indexing of hex names, inline small files, huge
-  pages).
+  instruction's kind) with 10–354 file lookups; a machine start adds one
+  `boot` step.
+- Lookups per M instruction: `mul` 38, `mulhu` 63, `mulhsu` 68, `mulh` 73,
+  `divu`/`remu` 336, `rem` 350, `div` 354 (an `add` is 20).
+- Lockstep compares the registers and pc after every instruction, every
+  written word, all frames byte for byte, and the full memory at the end.
+- rv32ui (40) and rv32um (8) pass in lockstep. `tests/mtest` (every M
+  instruction on 724 operand pairs: 18 edge values against each other, 400
+  random pairs including small divisors) passes in lockstep.
+- Speed: the target was 1,000,000 steps/s; not reached. The time goes to
+  cache and TLB misses walking a ~2.4 million-entry in-memory file tree;
+  see `sim/curlsim.c` for what was done (trie with direct indexing of hex
+  names, inline small files, huge pages).
 
-**Projected time per frame** at 13.4 ms per curl process: gameplay frame
-(2.30M instructions) **8.6 hours**; p99 frame 13 hours; frame 171 (the first
-curl frame at the default handoff) 27 hours; the 40 melt frames 15 hours in
-total. Well under the 3-day gate.
+**Projected time per frame**, at the 1.82 ms per step measured on DOOM
+gameplay with the machine's curl: gameplay frame (1.24M instructions)
+**about 37 minutes**, p99 frame 51 minutes, frame 171 (the first curl frame
+at the default handoff) **2.9 hours**, the 40 melt frames 1.5 hours in
+total. (RV32I with the distro curl at 13.4 ms per step: 8.3 hours, 13 hours,
+27 hours and 15 hours.)
 
 ## Real curl (Phase 3)
 
 | Test | Result | ms per curl step |
 |---|---|---|
-| rv32ui, 40 programs, 11,867 steps (`tests/run-curl.sh`) | 40/40 final states identical to the simulator | 14.70 (11.66 on `add` with the machine idle) |
-| demo program (`tests/demo`), 1,330 steps, 2 frames | state and both frames identical | 15.56 |
-| Template fuzzing (`tools/fuzz.py`), 1,953 one-step cases, every template, incl. 171 fault cases | 1,953/1,953 identical | – |
-| Snapshot spot checks (`curlsim --spot`), 200 moments in boot + 300 frames, 50 steps each | see below | – |
+| rv32ui + rv32um, 48 programs, 14,514 steps with the demo (`tests/run-curl.sh`), machine's curl | 48/48 final states identical to the simulator | 2.62 on rv32ui (distro curl, RV32I: 14.70) |
+| demo program (`tests/demo`), 714 steps (1,330 on RV32I), 2 frames | state and both frames identical | – (two frame copies dominate) |
+| `tests/mtest`, 39,127 steps, 5,792 M instructions, machine's curl | final state identical to the simulator | 4.18 (M-heavy) |
+| DOOM gameplay: 20,000 steps from the state at step 150,000,000 (frame 278) with the machine's curl, then 5,000 with the distro curl | final state identical to the simulator's at step 150,025,000 | **1.82** machine's curl, **9.25** distro curl |
+| Template fuzzing (`tools/fuzz.py`), every template incl. fault cases | RV32I: 1,953/1,953 with the distro curl and with the machine's curl. RV32IM: 2,353/2,353 (50 per M instruction) with the machine's curl | – |
+| Snapshot spot checks (`curlsim --spot`), 200 moments in boot + 300 frames, 50 steps each | RV32I, distro curl: 200/200. RV32IM, machine's curl: 200/200 (`out/spot200m.log`) | – |
 
-The rv32ui and demo runs shared the machine with simulator runs on other
-cores, so 13–15 ms per step is the realistic figure; the live run's own
-rate is shown on the page.
+Several of these ran while simulator jobs used other cores, so the live
+run's own rate (shown on the page and by `./curlmachine status`) is the
+figure to trust.

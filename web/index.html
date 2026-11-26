@@ -117,7 +117,7 @@ footer p { margin: 4px 0; }
   <header>
     <h1>DOOM, computed by curl</h1>
     <p>Every instruction of this RISC-V machine is one <code>curl</code> process doing file lookups on a RAM disk.
-       No other program computes anything. A frame takes hours.</p>
+       No other program computes anything. A frame takes most of an hour.</p>
     <div class="alarm" id="alarm" role="alert"></div>
   </header>
 
@@ -359,6 +359,8 @@ function renderManifest() {
   foot.innerHTML = "";
   const rows = [
     ["curl", m.curl_version],
+    ...(m.curl_build ? [["curl binary", `${m.curl_build}, sha256 ${m.curl_sha256}`]] : []),
+    ...(m.isa ? [["Instruction set", `${m.isa} (multiply and divide are lookups too)`]] : []),
     ["Microcode (tables and templates)", m.microcode_sha256],
     ["Handoff state", m.handoff_state_sha256],
     ["Host", `${m.host.os}, kernel ${m.host.kernel}, ${m.host.cpus} CPUs`],

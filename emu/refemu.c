@@ -69,11 +69,11 @@ int main(int argc, char **argv)
     }
     FILE *sf = stats ? fopen(stats, "w") : NULL;
     if (sf)
-        fprintf(sf, "# frame icount muldiv_icount zone_used zone_peak sleeps stack_low heap_used\n");
+        fprintf(sf, "# frame icount muldiv_icount zone_used zone_peak sleeps stack_low heap_used m_icount div_icount\n");
 
     uint32_t con_addr = CURLM_IO_BASE + CURLM_IO_CONSOLE;
     uint32_t sp_min = 0xffffffffu;
-    uint64_t frame_start = 0, md_total = 0, md_frame = 0, boot_icount = 0;
+    uint64_t frame_start = 0, md_total = 0, md_frame = 0, boot_icount = 0, m_start = 0, d_start = 0;
     long frames = 0;
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -123,12 +123,15 @@ int main(int argc, char **argv)
             write_frame_hex(&c, path);
         }
         if (sf)
-            fprintf(sf, "%u %llu %llu %u %u %u %08x %u\n", n, (unsigned long long)(c.icount - frame_start),
+            fprintf(sf, "%u %llu %llu %u %u %u %08x %u %llu %llu\n", n, (unsigned long long)(c.icount - frame_start),
                     (unsigned long long)md_frame, rv_load32(&c, CURLM_IO_BASE + CURLM_IO_ZONE_USED),
                     rv_load32(&c, CURLM_IO_BASE + CURLM_IO_ZONE_PEAK),
                     rv_load32(&c, CURLM_IO_BASE + CURLM_IO_SLEEPS),
                     rv_load32(&c, CURLM_IO_BASE + CURLM_IO_STACK_LOW),
-                    rv_load32(&c, CURLM_IO_BASE + CURLM_IO_HEAP_USED));
+                    rv_load32(&c, CURLM_IO_BASE + CURLM_IO_HEAP_USED),
+                    (unsigned long long)(c.mcount - m_start), (unsigned long long)(c.dcount - d_start));
+        m_start = c.mcount;
+        d_start = c.dcount;
         md_total += md_frame;
         md_frame = 0;
         frame_start = c.icount;
@@ -142,9 +145,9 @@ int main(int argc, char **argv)
             (unsigned long long)c.icount, frames, secs, c.icount / secs / 1e6);
     if (sf) {
         md_total += md_frame;
-        fprintf(sf, "# total_icount %llu\n# frames %ld\n# icount_before_first_frame %llu\n# muldiv_icount %llu\n# stack_top %08x\n# sp_min %08x\n# stack_used %u\n",
+        fprintf(sf, "# total_icount %llu\n# frames %ld\n# icount_before_first_frame %llu\n# muldiv_icount %llu\n# m_icount %llu\n# div_icount %llu\n# stack_top %08x\n# sp_min %08x\n# stack_used %u\n",
                 (unsigned long long)c.icount, frames, (unsigned long long)boot_icount,
-                (unsigned long long)md_total, image_sym(&im, "__stack_top"), sp_min,
+                (unsigned long long)md_total, (unsigned long long)c.mcount, (unsigned long long)c.dcount, image_sym(&im, "__stack_top"), sp_min,
                 image_sym(&im, "__stack_top") - sp_min);
         /* aggregate the profile by function */
         struct { const char *name; uint64_t n; } agg[4096];

@@ -152,7 +152,44 @@ def gen_luts():
                 lo = (3 - k) * 2
                 put(f"lut/sb/{key}", dd + rng(0, lo - 1) + rng(lo + 2, 7))
 
+    gen_m_luts()
     gen_dfa()
+
+
+def gen_m_luts():
+    """Tables for the M extension (multiply/divide), see mul64() and divide()."""
+    hx = ["%02x" % i for i in range(256)]
+    nib = "0123456789abcdef"
+    for a in range(256):
+        for b in range(256):
+            A, B = hx[a], hx[b]
+            put(f"lut/mul/{A}/{B}", "%04x" % (a * b))                    # 8x8 -> 16 bits
+            # shift the pair A:B left by one bit: bit 7 of A falls out (first
+            # digit), bit 7 of B moves into bit 0 of A
+            put(f"lut/sl1/{A}/{B}", f"{a >> 7}{hx[((a << 1) | (b >> 7)) & 255]}")
+    for k in range(8):                       # bit k of a byte, as a byte for sl1
+        for x in range(256):
+            put(f"lut/bit/{k}/{hx[x]}", "80" if (x >> k) & 1 else "00")
+    # one restoring-division decision: the remainder shifted out a bit (o) or
+    # the trial subtraction did not borrow (b == 0) -> quotient bit 1 and keep
+    # the difference. Value: quotient byte so far, shifted, with the new bit,
+    # then the range that selects [shifted remainder | difference].
+    for o in (0, 1):
+        for b in (0, 1):
+            q = 1 if (o or not b) else 0
+            for x in range(256):
+                put(f"lut/dv/{o}/{b}/{hx[x]}", hx[((x << 1) | q) & 255] + ("8-15" if q else "0-7"))
+    # sign of a word from its top digit, then the range that selects
+    # [word | negated word] (or [0 | other operand]) when the word is negative
+    for x in range(16):
+        put(f"lut/sgr/{nib[x]}", "18-15" if x >= 8 else "00-7")
+    # div: negate the quotient iff the signs differ and the divisor is not 0
+    # (division by zero gives -1 whatever the dividend's sign). Z is the OR of
+    # the divisor's bytes.
+    for sa in (0, 1):
+        for sb in (0, 1):
+            for z in range(256):
+                put(f"lut/dq/{sa}/{sb}/{hx[z]}", "8-15" if (sa != sb and z) else "0-7")
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +199,10 @@ def gen_luts():
 
 R_KINDS = {(0, 0): "add", (0, 0x20): "sub", (1, 0): "sll", (2, 0): "slt", (3, 0): "sltu",
            (4, 0): "xor", (5, 0): "srl", (5, 0x20): "sra", (6, 0): "or", (7, 0): "and"}
+# M extension: opcode 0x33 with funct7 = 1
+M_KINDS = {(0, 1): "mul", (1, 1): "mulh", (2, 1): "mulhsu", (3, 1): "mulhu",
+           (4, 1): "div", (5, 1): "divu", (6, 1): "rem", (7, 1): "remu"}
+R_KINDS.update(M_KINDS)
 I_KINDS = {0: "addi", 2: "slti", 3: "sltiu", 4: "xori", 6: "ori", 7: "andi"}
 LOADS = {0: "lb", 1: "lh", 2: "lw", 4: "lbu", 5: "lhu"}
 STORES = {0: "sb", 1: "sh", 2: "sw"}
@@ -330,6 +371,134 @@ def add32(t, out, A, B, table="adc"):
     return res
 
 
+def sub32_borrow(t, out, A, B):
+    """out := A - B; returns (bytes, final borrow digit)."""
+    c, res = "0", []
+    for k in range(4):
+        tk = t.at(f"{out}t{k}", f"lut/sbc/{c}/{A[k]}/{B[k]}")
+        res.append(t.eq(f"{out}{k}", tk, "1-2"))
+        c = t.eq(f"{out}c{k}", tk, "0-0")
+    return res, c
+
+
+def neg32(t, out, A):
+    """out := -A (two's complement), as 0 - A."""
+    return add32(t, out, ["00"] * 4, A, "sbc")
+
+
+def mul64(t, out, A, B, nb):
+    """The low nb bytes (4 or 8) of the unsigned product A * B; byte
+    expressions, LSB first.
+
+    Row i is a_i * B (40 bits): the 16-bit products lut/mul/a_i/b_j summed
+    with one carry chain (low byte of p_ij + high byte of p_i,j-1). The rows
+    are then added at byte offsets 1, 2, 3. Only the bytes below nb are
+    computed: 22 lookups for mul, 47 for the full 64 bits."""
+    rows = []
+    for i in range(4):
+        need = min(5, nb - i)            # bytes of row i that land below nb
+        p = [t.at(f"{out}p{i}{j}", f"lut/mul/{A[i]}/{B[j]}") for j in range(min(4, need))]
+        lo = [t.eq(f"{out}l{i}{j}", p[j], "2-3") for j in range(len(p))]
+        hi = [t.eq(f"{out}h{i}{j}", p[j], "0-1") if j + 1 < need else None for j in range(len(p))]
+        r, c = [lo[0]], "0"
+        for k in range(1, need):
+            if k < 4:
+                s = t.at(f"{out}s{i}{k}", f"lut/adc/{c}/{lo[k]}/{hi[k - 1]}")
+            else:                        # a_i * B < 2^40: no carry out of byte 4
+                s = t.at(f"{out}s{i}{k}", f"lut/inc/{c}/{hi[3]}")
+            r.append(t.eq(f"{out}r{i}{k}", s, "1-2"))
+            c = t.eq(f"{out}c{i}{k}", s, "0-0")
+        rows.append(r)
+    acc = rows[0]                        # bytes 0 .. min(nb, 5) - 1
+    for i in range(1, len(rows)):
+        row, c, new = rows[i], "0", list(acc[:i])
+        for k in range(i, min(nb, i + len(row))):
+            if k < len(acc):
+                s = t.at(f"{out}a{i}{k}", f"lut/adc/{c}/{acc[k]}/{row[k - i]}")
+            else:                        # the sum so far has no byte k yet
+                s = t.at(f"{out}a{i}{k}", f"lut/inc/{c}/{row[k - i]}")
+            new.append(t.eq(f"{out}b{i}{k}", s, "1-2"))
+            c = t.eq(f"{out}d{i}{k}", s, "0-0")
+        acc = new
+    assert len(acc) == nb
+    return acc
+
+
+def divide(t, out, A, D):
+    """Unsigned 32-bit restoring division, unrolled: (quotient, remainder) as
+    byte expressions, LSB first. Each of the 32 rounds shifts the next
+    dividend bit into the remainder (lut/bit, lut/sl1), subtracts the divisor
+    (lut/sbc) and lets lut/dv pick the quotient bit and which remainder to
+    keep: 10 lookups a round. Division by zero gives quotient 0xffffffff and
+    remainder A, as RISC-V requires, without a special case."""
+    R = ["00"] * 4
+    Q = [None] * 4
+    qacc = "00"
+    for i in range(32):
+        j, k = 3 - i // 8, 7 - i % 8      # dividend byte and bit for this round
+        n = f"{out}{i}_"
+        bb = t.at(n + "i", f"lut/bit/{k}/{A[j]}")
+        s3 = t.at(n + "s", f"lut/sl1/{R[3]}/{R[2]}")
+        o = t.eq(n + "o", s3, "0-0")
+        sh = [t.at(n + "x0", f"lut/sl1/{R[0]}/{bb}", "1-2"),
+              t.at(n + "x1", f"lut/sl1/{R[1]}/{R[0]}", "1-2"),
+              t.at(n + "x2", f"lut/sl1/{R[2]}/{R[1]}", "1-2"),
+              t.eq(n + "x3", s3, "1-2")]
+        diff, borrow = sub32_borrow(t, n + "d", sh, D)
+        dv = t.at(n + "v", f"lut/dv/{o}/{borrow}/{'00' if i % 8 == 0 else qacc}")
+        qacc = t.eq(n + "q", dv, "0-1")
+        both = t.eq(n + "w", W(sh) + W(diff), t.eq(n + "g", dv, "2-"))
+        R = word_bytes(t, n + "r", both)
+        if i % 8 == 7:
+            Q[j] = qacc
+    return Q, R
+
+
+def abs32(t, out, wexpr, A):
+    """|A| for a signed word: returns (bytes, sign digit, negate-range)."""
+    top = t.eq(f"{out}t", wexpr, "0-0")
+    g = t.at(f"{out}g", f"lut/sgr/{top}")
+    sign, rg = t.eq(f"{out}s", g, "0-0"), t.eq(f"{out}r", g, "1-")
+    neg = neg32(t, f"{out}n", A)
+    return word_bytes(t, f"{out}u", t.eq(f"{out}w", wexpr + W(neg), rg)), sign, rg
+
+
+def gen_m_template(s, kind):
+    """rd := rs1 (mul|mulh|mulhsu|mulhu|div|divu|rem|remu) rs2."""
+    t = s.t
+    A, B = s.ab(), s.bb()
+    if kind == "mul":
+        return W(mul64(t, "m", A, B, 4))
+    if kind.startswith("mulh"):
+        P = mul64(t, "m", A, B, 8)
+        hi = P[4:]
+        if kind in ("mulh", "mulhsu"):   # signed rs1: subtract rs2 if rs1 < 0
+            ga = t.at("ga", f"lut/sgr/{t.eq('at', s.a(), '0-0')}")
+            sel = word_bytes(t, "ka", t.eq("kw", "00000000" + s.b(), t.eq("kr", ga, "1-")))
+            hi = add32(t, "ha", hi, sel, "sbc")
+        if kind == "mulh":               # signed rs2: subtract rs1 if rs2 < 0
+            gb = t.at("gb", f"lut/sgr/{t.eq('bt', s.b(), '0-0')}")
+            sel = word_bytes(t, "kb", t.eq("jw", "00000000" + s.a(), t.eq("jr", gb, "1-")))
+            hi = add32(t, "hb", hi, sel, "sbc")
+        return W(hi)
+    if kind in ("divu", "remu"):
+        Q, Rm = divide(t, "q", A, B)
+        return W(Q if kind == "divu" else Rm)
+    # signed: divide the magnitudes, then fix the signs
+    UA, sa, ra = abs32(t, "ua", s.a(), A)
+    UB, sb, _ = abs32(t, "ub", s.b(), B)
+    Q, Rm = divide(t, "q", UA, UB)
+    if kind == "rem":                    # the remainder has the dividend's sign
+        nr = neg32(t, "nr", Rm)
+        return t.eq("v", W(Rm) + W(nr), ra)
+    z1 = t.at("z1", f"lut/or/{B[3]}/{B[2]}")
+    z2 = t.at("z2", f"lut/or/{B[1]}/{B[0]}")
+    z = t.at("z", f"lut/or/{z1}/{z2}")
+    dq = t.at("dq", f"lut/dq/{sa}/{sb}/{z}")
+    nq = neg32(t, "nq", Q)
+    return t.eq("v", W(Q) + W(nq), dq)
+
+
 def bitwise(t, out, op, A, B):
     return [t.at(f"{out}{k}", f"lut/{op}/{A[k]}/{B[k]}") for k in range(4)]
 
@@ -463,9 +632,11 @@ class Step:
 def gen_templates():
     # --- register-register ---
     for kind in R_KINDS.values():
-        s = Step(kind, "R-type: rd := rs1 op rs2")
+        s = Step(kind, "R-type: rd := rs1 op rs2" + (" (M extension)" if kind in M_KINDS.values() else ""))
         t = s.t
-        if kind in ("add", "sub"):
+        if kind in M_KINDS.values():
+            v = gen_m_template(s, kind)
+        elif kind in ("add", "sub"):
             v = W(add32(t, "r", s.ab(), s.bb(), "adc" if kind == "add" else "sbc"))
         elif kind in ("and", "or", "xor"):
             v = W(bitwise(t, "r", kind, s.ab(), s.bb()))

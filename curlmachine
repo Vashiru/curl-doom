@@ -21,6 +21,11 @@ mkdir -p "$RUN"
 ROOT=/mnt/curlmachine
 BIND=127.0.0.1
 PORT=8350
+# The curl that runs the machine. Default: the static, file://-only build of
+# upstream curl 8.18.0 made by scripts/build-curl.sh (the system curl is not
+# touched). CURL=curl in run/config runs the distro curl instead, about 5x
+# slower. Whichever it is, the manifest and the page say so.
+CURL="$P/build/curl/curl"
 [[ -f "$CONF" ]] && . "$CONF"
 UNITS="$HOME/.config/systemd/user"
 SIM="$P/build/sim/curlsim"
@@ -32,11 +37,17 @@ say() { echo "curlmachine: $*"; }
 die() { echo "curlmachine: $*" >&2; exit 1; }
 
 save_conf() {
-  printf 'ROOT=%q\nBIND=%q\nPORT=%q\n' "$ROOT" "$BIND" "$PORT" > "$CONF"
+  printf 'ROOT=%q\nBIND=%q\nPORT=%q\nCURL=%q\n' "$ROOT" "$BIND" "$PORT" "$CURL" > "$CONF"
 }
 
 curl_version_ok() {
-  local v; v=$(curl --version | head -1 | awk '{print $2}')
+  if [[ "$CURL" == "$P/build/curl/curl" && ! -x "$CURL" ]]; then
+    say "building the machine's curl (scripts/build-curl.sh)"
+    "$P/scripts/build-curl.sh" >/dev/null 2>&1 || die "scripts/build-curl.sh failed; run it to see why"
+  fi
+  command -v "$CURL" >/dev/null || die "curl not found: $CURL"
+  "$CURL" --version | grep -q '^Protocols:.*\bfile\b' || die "$CURL has no file:// support"
+  local v; v=$("$CURL" --version | head -1 | awk '{print $2}')
   local maj min; IFS=. read -r maj min _ <<< "$v"
   # variables need 8.3; byte ranges on variables (used by every template) need 8.12
   (( maj > 8 || (maj == 8 && min >= 12) )) || die "curl $v is too old (need >= 8.12 for variable byte ranges); see docs/curl-primitives.md"
@@ -81,10 +92,11 @@ cmd_init() {
     say "default handoff: frame $handoff (first frame of DEMO1 playback)"
   fi
   if (( handoff == 0 )); then
-    say "WARNING: --handoff-frame 0 means curl also boots DOOM: about 15 million curl steps before"
-    say "         the first frame, roughly $(( 15061193 * 13 / 1000 / 86400 )) days at 13 ms/step, then ~8 h per frame."
+    say "WARNING: --handoff-frame 0 means curl also boots DOOM: about 10.7 million curl steps before"
+    say "         the first frame (about 5.5 hours at 1.82 ms/step), then the 170-frame title screen (~29 h)."
   fi
-  local nfiles; nfiles=$(( 629200 + 1700000 + 200000 ))
+  # inodes: microcode + one file per memory word (~1.7M) + headroom
+  local nfiles; nfiles=$(( $(python3 -I -c 'import sys; print(open(sys.argv[1],"rb").read().count(b"\0") // 2)' "$BUNDLE") + 1700000 + 200000 ))
   "$P/scripts/ramdisk.sh" create "$ROOT" "$nfiles"
   save_conf
   say "writing microcode (lut/, tpl/)"
@@ -104,9 +116,9 @@ cmd_init() {
   got=$(python3 -I "$P/tools/statehash.py" "$ROOT")
   [[ "$hs" == "$got" ]] || die "state on the RAM disk hashes to $got, simulator handoff state is $hs"
   say "handoff state sha256 $hs (matches the simulator)"
-  python3 -I - "$RUN" "$handoff" "$ROOT" "$BUNDLE" "$ELF" "$WAD" <<'EOF'
-import hashlib, json, os, subprocess, sys, time
-run, handoff, root, bundle, elf, wad = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
+  python3 -I - "$RUN" "$handoff" "$ROOT" "$BUNDLE" "$ELF" "$WAD" "$CURL" "$P" <<'EOF'
+import hashlib, json, os, shutil, subprocess, sys, time
+run, handoff, root, bundle, elf, wad, curl, proj = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7], sys.argv[8]
 st = open(os.path.join(run, "expected.stats")).read().splitlines()
 meta = {l.split()[1]: l.split()[2] for l in st if l.startswith("# ") and len(l.split()) == 3}
 frames = []
@@ -122,7 +134,12 @@ json.dump({"handoff_frame": handoff, "handoff_step": hstep, "frames": frames},
           open(os.path.join(run, "expected.json"), "w"), indent=1)
 def sha(p):
     return hashlib.sha256(open(p, "rb").read()).hexdigest()
-curl_v = subprocess.run(["curl", "--version"], capture_output=True, text=True).stdout.splitlines()
+curl_v = subprocess.run([curl, "--version"], capture_output=True, text=True).stdout.splitlines()
+curl_path = shutil.which(curl) or curl
+own = os.path.realpath(curl_path) == os.path.realpath(os.path.join(proj, "build/curl/curl"))
+curl_build = ("upstream curl source, signature-checked, built static with only file:// "
+              "by scripts/build-curl.sh" if own else "the system's curl package")
+ms_step = 1.82 if own else 9.25   # DOOM gameplay steps, measured on this host (docs/measurements.md)
 osr = dict(l.split("=", 1) for l in open("/etc/os-release").read().splitlines() if "=" in l)
 man = {
     "created": time.time(),
@@ -136,15 +153,17 @@ man = {
     "guest_elf_sha256": sha(elf),
     "wad_md5": hashlib.md5(open(wad, "rb").read()).hexdigest(),
     "curl_version": curl_v[0], "curl_release": curl_v[1] if len(curl_v) > 1 else "",
+    "curl_path": curl_path, "curl_sha256": sha(curl_path), "curl_build": curl_build,
+    "isa": "RV32IM",
     "host": {"os": osr.get("PRETTY_NAME", "").strip('"'), "kernel": os.uname().release, "cpus": os.cpu_count()},
     "root": root,
-    "ms_per_step_measured": 13.4,
+    "ms_per_step_measured": ms_step,
 }
 json.dump(man, open(os.path.join(run, "manifest.json"), "w"), indent=1)
 nxt = [f for f in frames if f["source"] == "expected"][:1]
 if nxt:
     f = nxt[0]
-    print(f"curlmachine: first curl frame is {f['n']}: {f['steps']:,} steps, ~{f['steps'] * 13.4 / 1000 / 3600:.1f} h at 13.4 ms/step")
+    print(f"curlmachine: first curl frame is {f['n']}: {f['steps']:,} steps, ~{f['steps'] * ms_step / 1000 / 3600:.1f} h at {ms_step} ms/step")
 EOF
   say "initialised. Next: ./curlmachine start"
 }
@@ -157,6 +176,7 @@ can_suspend() {
 write_units() {
   mkdir -p "$UNITS"
   local exec="$P/scripts/driver.sh $ROOT"
+  local curl_abs; curl_abs=$(command -v "$CURL")
   if can_suspend; then
     exec="/usr/bin/systemd-inhibit --what=sleep:idle:handle-lid-switch --who=curlmachine --why=curl-is-computing-DOOM --mode=block $exec"
   fi
@@ -166,6 +186,7 @@ Description=curl machine driver (curl -K next.cfg in a loop)
 
 [Service]
 Type=simple
+Environment=CURL=$curl_abs
 ExecStart=$exec
 Restart=on-failure
 RestartPreventExitStatus=3
