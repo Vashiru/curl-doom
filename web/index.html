@@ -52,6 +52,10 @@ header h1 {
   font-variation-settings: "wdth" 125; letter-spacing: -0.01em;
 }
 header p { margin: 12px 0 0; max-width: 64ch; color: var(--ink-soft); }
+header p.links { margin-top: 14px; color: var(--ink); font-weight: 600; }
+header p.links a { text-decoration-color: var(--ochre); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+header p.links a:hover { color: var(--ochre); }
+header p.links .sep { color: var(--ink-soft); font-weight: 400; margin: 0 6px; }
 
 .alarm {
   display: none; margin: 24px 0 0; padding: 16px 20px; border: 3px solid var(--bad);
@@ -121,6 +125,7 @@ footer p { margin: 4px 0; }
     <h1>DOOM, computed by curl</h1>
     <p>Every instruction of this RISC-V machine is one <code>curl</code> process doing file lookups on a RAM disk.
        No other program computes anything. A frame takes most of an hour.</p>
+    <p class="links"><a href="https://vashiru.tech/doom-computed-by-curl/">Read how it works</a><span class="sep" aria-hidden="true">·</span><a href="https://github.com/Vashiru/curl-doom">Source on GitHub</a></p>
     <div class="alarm" id="alarm" role="alert"></div>
   </header>
 
