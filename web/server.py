@@ -12,6 +12,7 @@ Routes
     /api/frames            every frame file present, with its sha256 and size
     /api/expected          run/expected.json (simulator step counts and hashes)
     /api/manifest          run/manifest.json (handoff, versions, hashes)
+    /favicon.svg, /favicon.ico, /apple-touch-icon.png   the icon (web/)
     /frames/NNNNNNNN.hex   a frame from the machine root
     /predicted/NNNNNNNN.hex  the simulator's frame (shown as a prediction)
 """
@@ -40,6 +41,9 @@ DONE = "public, max-age=86400"
 LIVE = "public, max-age=5"
 SLOW = "public, max-age=60"
 PAGE = "public, max-age=300"
+ICON = "public, max-age=86400"
+ICONS = {"/favicon.svg": "image/svg+xml", "/favicon.ico": "image/x-icon",
+         "/apple-touch-icon.png": "image/png"}
 NAME = re.compile(r"^/(frames|predicted)/([0-9a-f]{8})\.hex$")
 
 
@@ -125,6 +129,8 @@ def handler(state):
             p = self.path.split("?", 1)[0]
             if p in ("/", "/index.html"):
                 return self.file(os.path.join(HERE, "index.html"), "text/html; charset=utf-8", PAGE)
+            if p in ICONS:
+                return self.file(os.path.join(HERE, p[1:]), ICONS[p], ICON)
             if p == "/api/status":
                 return self.json(state.status())
             if p == "/api/frames":

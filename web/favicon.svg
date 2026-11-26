@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>DOOM, computed by curl</title>
+  <rect width="64" height="64" rx="14" fill="#1f2b2d"/>
+  <rect x="22.50" y="6.00" width="5" height="6" rx="0.6" fill="#e3e6e1"/>
+  <rect x="22.50" y="52.00" width="5" height="6" rx="0.6" fill="#e3e6e1"/>
+  <rect x="6.00" y="22.50" width="6" height="5" rx="0.6" fill="#e3e6e1"/>
+  <rect x="52.00" y="22.50" width="6" height="5" rx="0.6" fill="#e3e6e1"/>
+  <rect x="36.50" y="6.00" width="5" height="6" rx="0.6" fill="#e3e6e1"/>
+  <rect x="36.50" y="52.00" width="5" height="6" rx="0.6" fill="#e3e6e1"/>
+  <rect x="6.00" y="36.50" width="6" height="5" rx="0.6" fill="#e3e6e1"/>
+  <rect x="52.00" y="36.50" width="6" height="5" rx="0.6" fill="#e3e6e1"/>
+  <rect x="11" y="11" width="42" height="42" rx="3.5" fill="#2b3a3c" stroke="#e3e6e1" stroke-width="2.5"/>
+  <rect x="17.50" y="17.50" width="8" height="8" rx="0.8" fill="#d6a24a"/>
+  <rect x="28.00" y="17.50" width="8" height="8" rx="0.8" fill="#d6a24a"/>
+  <rect x="38.50" y="17.50" width="8" height="8" rx="0.8" fill="#d6a24a"/>
+  <rect x="17.50" y="28.00" width="8" height="8" rx="0.8" fill="#b0261c"/>
+  <rect x="28.00" y="28.00" width="8" height="8" rx="0.8" fill="#b0261c"/>
+  <rect x="38.50" y="28.00" width="8" height="8" rx="0.8" fill="#f4ead2"/>
+  <rect x="17.50" y="38.50" width="8" height="8" rx="0.8" fill="#3a4b4e"/>
+  <rect x="28.00" y="38.50" width="8" height="8" rx="0.8" fill="#3a4b4e"/>
+  <rect x="38.50" y="38.50" width="8" height="8" rx="0.8" fill="#3a4b4e"/>
+</svg>
