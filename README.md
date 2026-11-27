@@ -94,11 +94,15 @@ make && make check               # build; rv32ui on the emulator and simulator
 ./curlmachine expect 2000        # expected hashes through frame 2000 (init makes 40)
 ```
 
-`expect` reruns the simulator from boot in its own memory, never on the RAM
-disk, so it can run beside the live run (about 2.75 hours to frame 2000 on
-one core). It replaces nothing unless it reproduces every frame already in
-`run/expected.json` exactly with the same guest and microcode. Open pages
-pick up the new hashes within a minute.
+`expect` runs the simulator in its own memory, never on the RAM disk, so it
+can run beside the live run (about 2.75 hours to frame 2000 on one core).
+It saves the simulator's state after the last frame in `run/expect.state`
+(about 40 MB), and the next `expect` resumes from there, so it only
+simulates the new frames. The first run, or `expect N --from-boot`, starts
+from boot instead and replaces nothing unless it reproduces every frame
+already in `run/expected.json` exactly. Either way the guest and microcode
+must be the ones the run was made with. Open pages pick up the new hashes
+within a minute.
 
 A checkpoint pauses the driver between two steps, freezes the file system
 and copies the zram device (about a minute; 57 MB compressed at the

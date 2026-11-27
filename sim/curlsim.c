@@ -12,7 +12,14 @@
  *   curlsim --bundle B --elf E [--wad W] [--lockstep] [--test]
  *           [--max-steps N] [--frames N] [--frames-out DIR] [--stats FILE]
  *           [--dump-state DIR] [--handoff-frame N] [--load-state DIR]
- *           [--trace-every N] [--quiet]
+ *           [--save FILE] [--resume FILE] [--trace-every N] [--quiet]
+ *
+ * --save FILE writes the machine state at the end of the run to one file,
+ * and --resume FILE continues from it (no --elf needed), so a long run can
+ * be extended later instead of rerun from boot. After --resume, frame
+ * numbers are absolute: --frames N still means "stop once the machine has
+ * produced N frames", and the stats file's step_at_frame_end counts from
+ * boot. --max-steps counts the steps of this run only.
  *
  * The subset (see docs/design.md) - one config = one curl process:
  *   silent | show-error | globoff                      (no parameter)
@@ -1257,6 +1264,101 @@ static void load_state(const char *root, const char *rel)
     closedir(d);
 }
 
+/* --save / --resume: the machine state as a single file. The 1.6 million
+ * files of a running machine make --dump-state slow and heavy on a disk;
+ * this is one sequential file of the same records as the bundle
+ * (PATH NUL LEN NUL DATA, repeated). A directory is PATH/ with length 0.
+ * frames/ files are left out: nothing reads them back, and the state hash
+ * leaves them out too. The first record is the header
+ *   "#curlsim-state" = "1 MICROCODE_SHA256 STEPS FRAMES STATE_SHA256"
+ * and --resume refuses a file whose microcode or state hash differ. */
+static int saved_dir(const struct ent *e)
+{
+    return e->isdir && e->klen && strncmp(e->key, "lut", 3) && strncmp(e->key, "tpl", 3);
+}
+static int saved_file(const struct ent *e)
+{
+    return is_state(e) && strncmp(e->key, "frames/", 7);
+}
+
+static void save_state(const char *path, const char *microcode, uint64_t steps, uint64_t frames)
+{
+    char tmp[4200], sh[65], hdr[256];
+    snprintf(tmp, sizeof tmp, "%.4000s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        perror(tmp);
+        exit(1);
+    }
+    state_hash(sh, 0);
+    int hn = snprintf(hdr, sizeof hdr, "1 %s %llu %llu %s", microcode, (unsigned long long)steps,
+                      (unsigned long long)frames, sh);
+    fprintf(f, "#curlsim-state%c%d%c%s", 0, hn, 0, hdr);
+    uint64_t nf = 0, nd = 0;
+    for (uint64_t i = 0; i < g_cap; i++) {
+        struct ent *e = g_tab[i];
+        if (e && saved_dir(e)) {
+            fprintf(f, "%s/%c0%c", e->key, 0, 0);
+            nd++;
+        } else if (e && saved_file(e)) {
+            fprintf(f, "%s%c%u%c", e->key, 0, e->len, 0);
+            fwrite(e->data, 1, e->len, f);
+            nf++;
+        }
+    }
+    if (ferror(f) | fclose(f) || rename(tmp, path)) {
+        perror(path);
+        exit(1);
+    }
+    fprintf(stderr, "curlsim: saved %llu files and %llu directories to %s (%llu steps, %llu frames, state sha256 %s)\n",
+            (unsigned long long)nf, (unsigned long long)nd, path, (unsigned long long)steps,
+            (unsigned long long)frames, sh);
+}
+
+static void resume_state(const char *path, const char *microcode, uint64_t *steps, uint64_t *frames)
+{
+    size_t n, i = 0, rec = 0;
+    uint8_t *d = slurp(path, &n);
+    char want_sh[65] = "";
+    while (i < n) {
+        uint8_t *z = memchr(d + i, 0, n - i);
+        uint8_t *z2 = z ? memchr(z + 1, 0, n - (z + 1 - d)) : NULL;
+        if (!z2)
+            die("%s: truncated at byte %zu", path, i);
+        char *key = (char *)d + i, *end;
+        size_t klen = z - (d + i), len = strtoull((char *)z + 1, &end, 10);
+        if (end != (char *)z2 || len > n - (z2 + 1 - d))
+            die("%s: bad record at byte %zu", path, i);
+        char *data = (char *)z2 + 1;
+        if (rec++ == 0) {
+            char ver[4], mc[65], buf[256];
+            unsigned long long st, fr;
+            snprintf(buf, sizeof buf, "%.*s", (int)(len < 255 ? len : 255), data);
+            if (strcmp(key, "#curlsim-state") ||
+                sscanf(buf, "%3s %64s %llu %llu %64s", ver, mc, &st, &fr, want_sh) != 5 || strcmp(ver, "1"))
+                die("%s is not a curlsim state file", path);
+            if (strcmp(mc, microcode))
+                die("%s was made with microcode %.12s..., this bundle is %.12s...", path, mc, microcode);
+            *steps = st;
+            *frames = fr;
+        } else if (klen && key[klen - 1] == '/') {
+            fs_mkdirs(key, klen);
+        } else {
+            fs_put(key, klen, data, len);
+        }
+        i = (z2 + 1 - d) + len;
+    }
+    free(d);
+    if (!rec)
+        die("%s is empty", path);
+    char sh[65];
+    state_hash(sh, 0);
+    if (strcmp(sh, want_sh))
+        die("%s: state sha256 %s, but its header says %s", path, sh, want_sh);
+    fprintf(stderr, "curlsim: resumed from %s at step %llu after %llu frames, state sha256 %s\n", path,
+            (unsigned long long)*steps, (unsigned long long)*frames, sh);
+}
+
 /* ------------------------------------------------------------------------ */
 /* lockstep comparison                                                      */
 
@@ -1321,7 +1423,7 @@ int main(int argc, char **argv)
         execv("/proc/self/exe", argv);
     }
     const char *bundle = NULL, *elf = NULL, *wad = NULL, *frames_out = NULL, *stats = NULL;
-    const char *dump = NULL, *loadst = NULL, *want = NULL, *batch = NULL;
+    const char *dump = NULL, *loadst = NULL, *want = NULL, *batch = NULL, *save = NULL, *resume = NULL;
     int lockstep = 0, test = 0, quiet = 0;
     long long max_steps = -1, max_frames = -1, handoff = -1, trace_every = 0;
     const char *spot = NULL, *spot_driver = NULL;
@@ -1338,6 +1440,8 @@ int main(int argc, char **argv)
         else if (ARG("--stats")) stats = v;
         else if (ARG("--dump-state")) dump = v;
         else if (ARG("--load-state")) loadst = v;
+        else if (ARG("--save")) save = v;
+        else if (ARG("--resume")) resume = v;
         else if (ARG("--batch")) batch = v;
         else if (ARG("--spot")) spot = v;
         else if (ARG("--spot-driver")) spot_driver = v;
@@ -1356,8 +1460,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (!bundle || (!elf && !loadst && !batch)) {
-        fprintf(stderr, "curlsim: need --bundle and --elf (or --load-state)\n");
+    if (!bundle || (!elf && !loadst && !batch && !resume)) {
+        fprintf(stderr, "curlsim: need --bundle and --elf (or --load-state or --resume)\n");
         return 2;
     }
     char wantbuf[80];
@@ -1417,6 +1521,11 @@ run_one:;
 
     static struct rv32 ref;
     struct image im = {0};
+    uint64_t step_base = 0, frame_base = 0;
+    if (resume && (loadst || lockstep || spot))
+        die("--resume does not combine with --load-state, --lockstep or --spot");
+    if (resume)
+        elf = NULL;
     if (elf) {
         image_load_elf(&im, elf);
         machine_init(&ref, &im, wad);
@@ -1427,6 +1536,12 @@ run_one:;
         load_state(loadst, "");
         if (!fs_get("next.cfg", 8))
             die("state %s has no next.cfg", loadst);
+    } else if (resume) {
+        resume_state(resume, want, &step_base, &frame_base);
+        if (!fs_get("next.cfg", 8))
+            die("state %s has no next.cfg", resume);
+        if (max_frames >= 0 && (uint64_t)max_frames <= frame_base)
+            die("--frames %lld: %s already has %llu frames", max_frames, resume, (unsigned long long)frame_base);
     } else {
         init_state(&ref);
     }
@@ -1450,7 +1565,7 @@ run_one:;
     }
     char *ref_frame = lockstep ? xmalloc(16192 * 8 + 1) : NULL;
     struct ent *nextcfg = fs_get("next.cfg", 8), *stop;
-    uint64_t frames = 0, frame_start = 0;
+    uint64_t frames = frame_base, frame_start = 0;
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = 0;
@@ -1602,23 +1717,24 @@ run_one:;
             sha256_hex(&s, hx);
             if (sf) {
                 fprintf(sf, "%.8s %llu %llu %s\n", fe->key + 7, (unsigned long long)(g_step + 1 - frame_start),
-                        (unsigned long long)(g_step + 1), hx);
+                        (unsigned long long)(step_base + g_step + 1), hx);
                 fflush(sf);
             }
             frame_start = g_step + 1;
             frames++;
             if (!quiet)
-                fprintf(stderr, "curlsim: frame %.8s at step %llu\n", fe->key + 7, (unsigned long long)(g_step + 1));
+                fprintf(stderr, "curlsim: frame %.8s at step %llu\n", fe->key + 7,
+                        (unsigned long long)(step_base + g_step + 1));
             if (handoff >= 0 && (long long)frames == handoff && dump) {
                 char hh[65];
                 g_step++;
                 dump_state(dump);
                 state_hash(hh, 0);
                 fprintf(stderr, "curlsim: handoff after frame %lld at step %llu, state sha256 %s\n", handoff - 1,
-                        (unsigned long long)g_step, hh);
+                        (unsigned long long)(step_base + g_step), hh);
                 if (sf)
                     fprintf(sf, "# handoff_frame %lld\n# handoff_step %llu\n# handoff_state_sha256 %s\n", handoff,
-                            (unsigned long long)g_step, hh);
+                            (unsigned long long)(step_base + g_step), hh);
                 g_step--;
                 dump = NULL;
             }
@@ -1660,11 +1776,11 @@ run_one:;
     char sh[65];
     state_hash(sh, 0);
     fprintf(stderr, "curlsim: %llu steps, %llu frames, %llu lookups, %.2f s, %.0f steps/s%s, state sha256 %s\n",
-            (unsigned long long)g_step, (unsigned long long)frames, (unsigned long long)g_lookups, secs,
+            (unsigned long long)(step_base + g_step), (unsigned long long)frames, (unsigned long long)g_lookups, secs,
             g_step / secs, lockstep ? " (lockstep OK)" : "", sh);
     if (sf) {
         fprintf(sf, "# steps %llu\n# lookups %llu\n# state_sha256 %s\n# per-template steps\n",
-                (unsigned long long)g_step, (unsigned long long)g_lookups, sh);
+                (unsigned long long)(step_base + g_step), (unsigned long long)g_lookups, sh);
         for (int j = 0; j < PCACHE; j++)
             (void)j;
         for (uint64_t i = 0; i < g_cap; i++)
@@ -1675,5 +1791,7 @@ run_one:;
     }
     if (dump)
         dump_state(dump);
+    if (save)
+        save_state(save, want, step_base + g_step, frames);
     return rc;
 }
